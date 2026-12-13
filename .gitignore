@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.env
+*.wav
+settings.txt
+dspbridge.service
+.DS_Store

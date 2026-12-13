@@ -1,0 +1,80 @@
+# DSPBridge
+
+Choose direct playback or a server-side DSP path in your UPnP controller. Both paths feed the same downstream renderer. Switch between them without rewiring the audio system.
+
+| Output in the player | Signal path |
+| --- | --- |
+| Your usual renderer | Source → renderer → audio system |
+| DSPBridge | Source → ConvoProxy / ConvoStreamer → same renderer → audio system |
+
+DSPBridge provides a Linux user service, startup checks, a readiness probe and an optional renderer naming patch for Michael Glad’s ConvoProxy. ConvoProxy supplies the audio engine. Obtain it separately and follow its license. No display, specific audio hardware, cloud account or other project is required. The integration was tested with build 1072, JPLAY and Audirvāna. The supplied service starts in **bypass** every time. Enable processing deliberately in the vendor interface after checking levels.
+
+## Installation
+
+You need a Linux host with systemd user services, Python 3.10 or newer, Bash, GNU coreutils, findmnt, Git, and the dependencies for your vendor build including FFmpeg. Use a regular user and a trusted network. Verify the original direct output before changing anything.
+
+1. Choose a mounted data volume under your home directory, outside the served music library. The example uses `~/AudioData`. Verify the mount before cloning. Keep vendor files, filters and settings outside the checkout.
+
+   ```sh
+   mountpoint -q "$HOME/AudioData" &&
+     git clone https://github.com/kstirman/dspbridge.git "$HOME/AudioData/dspbridge"
+   cd "$HOME/AudioData/dspbridge" && python3 -B -m unittest
+   ```
+
+2. Install the vendor app separately, for example in `~/AudioData/audio/ConvoProxy-3`. In its interface choose the media server and downstream renderer. Never select the proxy itself as its destination. Disable convolution, ReplayGain and resampling. Stop the vendor app. Back up the whole installation privately, including original filters, executable and settings. Create a private sibling directory `~/AudioData/audio/rollback24` and save a copy of `var/settings.txt` there. The guard uses this directory for interrupted settings even in persistent mode.
+3. Copy [dspbridge.service.in](convostreamer/dspbridge.service.in) to `~/.config/systemd/user/dspbridge.service`. Keep it private. Replace every marker in the copy. Use simple relative paths without spaces, symlinks or shell metacharacters.
+
+   | Marker | Value |
+   | --- | --- |
+   | `@MOUNT@` | Mount point relative to home, e.g. `AudioData` |
+   | `@APP@` | App directory relative to that volume, e.g. `audio/ConvoProxy-3` |
+   | `@VOLUME_UUID@` | Verified filesystem UUID from `findmnt -nro UUID -M ~/AudioData` |
+   | `@BINARY_SHA256@` | SHA-256 of the verified executable installed as `convoproxy` |
+   | `@ACCESS_UNIT@` | Existing system service that restricts management to localhost and media delivery to trusted devices. Host-specific network rules are not included. |
+   | `@SERVER_UDN@`, `@RENDERER_UDN@` | Exact media server and final renderer IDs including the `uuid:` prefix |
+
+4. **For a stock build**, change `STREAMER_NAME=DSPBridge` in the unit to match the actual advertised name, normally `ConvoStreamer-<hostname>`. To advertise DSPBridge, apply the [optional naming patch](#optional-renderer-name) first. The media server has its own name. Keep your original library selected to avoid duplicate catalogs. Adjust the optional ordering after MinimServer if you use a different server.
+5. Stop any [evaluation unit](TRIAL.md). Check that the access service is active and the volume is mounted. The probe expects local endpoints on ports 8996 and 8998. Start the persistent service manually first.
+
+   ```sh
+   systemd-analyze --user verify "$HOME/.config/systemd/user/dspbridge.service" &&
+     systemctl --user daemon-reload &&
+     systemctl --user start dspbridge.service
+   systemctl --user status dspbridge.service
+   ```
+
+6. Verify both outputs in your player. Test a local track through each. After success, use `systemctl --user enable dspbridge.service` for automatic startup. Ensure the user manager, data mount and access service are ready at boot. Verify again after a restart.
+
+## Listen and verify
+
+Select the proxy in one controller. Check the title, artist, album and cover at the final renderer. The forwarded stream URL can differ from the original. Keep metadata intact and do not add arbitrary media hosts to the artwork allowlist.
+
+Test local and streamed tracks separately. In JPLAY check Gapless for the proxy profile independently of the direct profile. Leave compact metadata off. Queue two consecutive tracks and check the next track is queued before the boundary. Verify pause, seek, resume, track change and artwork refresh. Confirm timing and audible transitions separately.
+
+For DSP, check an identity filter first, then compare room filters at matched levels. Verify channel assignment, headroom and matching filters for every input rate you use. Start at low volume. Avoid stacking processing in the player and proxy. Stop playback immediately if unexpected noise occurs.
+
+## Optional renderer name
+
+[streamer-name.patch](convostreamer/streamer-name.patch) targets the ConvoProxy build 1072 Go source. It changes the UPnP renderer label only. The media server name, renderer UUID and transport URLs stay unchanged. The source excerpts are covered by the [ConvoProxy MIT license](convostreamer/ConvoProxy-LICENSE).
+
+In a disposable copy of the matching vendor source with its Go dependencies available, apply the patch and run the synthetic tests. Use Go 1.24 or later for the test directory helper. The tested compiler was Go 1.27.4.
+
+```sh
+patch -p1 < /path/to/streamer-name.patch
+go test -vet=off -run '^TestStreamerFriendlyName$' .
+go build -o convoproxy-custom .
+```
+
+Back up the executable, settings and service configuration before deploying. With the service stopped, set a single line in `var/settings.txt`, for example `ConvoProxy_StreamerName = DSPBridge`. Set the readiness check's `STREAMER_NAME` to the same label and update the executable path and checksum pin for the reviewed build. Restart and refresh the controller's output list.
+
+An absent or blank setting preserves `ConvoStreamer-<hostname>`. To revert the label, remove the setting and restore the expected default in the readiness check before restarting. For a full rollback restore the original executable, settings and service configuration together. Recheck compatibility before applying this patch to another release.
+
+## Recovery and removal
+
+Select your direct output and start a fresh queue. Run `systemctl --user disable --now dspbridge.service`. Restore the matching executable, unit, settings and filters together with the service stopped. Reload the user manager after changing the unit. Preserve any interrupted settings privately before removing the checkout. No music library changes are needed.
+
+## Development
+
+Run `python3 -B -m unittest` from the repository root. Tests use synthetic settings, mocked responses and temporary directories. They require no vendor files or audio equipment. They do not measure audible quality.
+
+The service integration is [MIT licensed](LICENSE). The [upstream notice](convostreamer/ConvoProxy-LICENSE) covers source excerpts in the patch.
