@@ -1,6 +1,6 @@
 # DSPBridge
 
-Choose direct playback or a server-side DSP path in your UPnP controller. Both paths feed the same downstream renderer. Switch between them without rewiring the audio system.
+Run Michael Glad’s ConvoProxy as a systemd user service with startup checks on a headless Linux music server. Choose the direct or processed path in your player, with the same downstream renderer for both.
 
 | Output in the player | Signal path |
 | --- | --- |
@@ -8,6 +8,26 @@ Choose direct playback or a server-side DSP path in your UPnP controller. Both p
 | DSPBridge | Source → ConvoProxy / ConvoStreamer → same renderer → audio system |
 
 DSPBridge provides a Linux user service, startup checks, a readiness probe and an optional renderer naming patch for Michael Glad’s ConvoProxy. ConvoProxy supplies the audio engine. Obtain it separately and follow its license. No display, specific audio hardware, cloud account or other project is required. The integration was tested with build 1072, JPLAY and Audirvāna. The supplied service starts in **bypass** every time. Enable processing deliberately in the vendor interface after checking levels.
+
+## Why use DSPBridge?
+
+[Michael Glad’s ConvoProxy](https://convoproxy.net/) already handles audio processing, filter banks and resampling. Its [ConvoStreamer feature](https://convoproxy.net/installing.html) advertises a virtual renderer and forwards playback to the physical streamer you choose. Upstream also ships a Linux boot script. If the standard installation meets your needs, start there.
+
+DSPBridge is for an unattended Linux server where the audio software lives on a separate drive and a restart should return to a known playback configuration. For example, if a data drive fails to mount or the saved settings point to the wrong renderer, the service should stop and report the mismatch before launching the proxy.
+
+| When | What the persistent DSPBridge unit adds |
+| --- | --- |
+| Before launch | Requires an active access-control service, checks the exact mount and filesystem UUID, and compares the executable with a SHA-256 digest you supply. |
+| Before changing settings | Compares the configured server and renderer IDs with your expected route. Requires ReplayGain and resampling to be disabled. These checks verify saved settings. Test connectivity separately. |
+| After interrupted DSP use | Preserves changed settings in a private rollback copy before restoring pass-through at startup. Per-streamer and per-folder preferences can still affect playback. |
+| During startup | Waits for a local ping response and checks the advertised renderer name and AVTransport service. Verify an actual track separately. |
+| In your controller | An optional source patch lets you set a stable renderer label while preserving the upstream default when unset. |
+
+## Credits
+
+- **Michael Glad** created ConvoProxy and ConvoStreamer. The [upstream installation guide](https://convoproxy.net/installing.html) covers the audio engine, its dependencies including [FFmpeg](https://ffmpeg.org/), and optional [CamillaDSP](https://github.com/HEnquist/camilladsp) processing.
+- **DSPBridge** packages the service, checks, recovery tools and optional naming patch. It originated in [Listening Room Frame](https://github.com/kstirman/listening-room-frame/commit/8b99e6b4ad30f27893f8bb746a07fb69cc20a1ce) and runs independently.
+- JPLAY and Audirvāna are playback clients used for testing. No affiliation or endorsement is implied.
 
 ## Installation
 
