@@ -98,3 +98,38 @@ Select your direct output and start a fresh queue. Run `systemctl --user disable
 Run `python3 -B -m unittest` from the repository root. Tests use synthetic settings, mocked responses and temporary directories. They require no vendor files or audio equipment. They do not measure audible quality.
 
 The service integration is [MIT licensed](LICENSE). The [upstream notice](convostreamer/ConvoProxy-LICENSE) covers source excerpts in the patch.
+
+### Optional direct startup for a fixed device pair
+
+For Michael Glad’s ConvoProxy build 1072, `convostreamer/faststart.py` can skip
+multicast discovery on a stable network with a local HTTP media server and
+one plain UPnP AVTransport renderer. It uses the vendor’s short-lived restart
+files. The vendor binary, signal handling and cache lifetime stay unchanged.
+This mode omits other devices from the initial list. Leave it off for roaming
+devices, OpenHome, dynamic media ports, or when switching outputs.
+
+Keep a private JSON profile outside the checkout with two objects named
+`server` and `renderer`. Each needs `url` (an HTTP device descriptor with a
+literal IPv4 address and explicit port), `uuid` (the full selected UDN) and
+`sha256` (lowercase digest of the exact XML bytes from a trusted discovery).
+Set `server.media_port` to the verified HTTP media port. Keep the profile
+private and writable only by the service account. Addresses must be stable.
+The hashes check for changes, and do not authenticate devices on an untrusted LAN.
+
+From the vendor working directory run
+`python3 -I -B /path/to/faststart.py /path/to/pair.json --check` with Python
+3.10 or newer. For a systemd service, append the following after settings
+selection and device readiness checks. Use absolute paths and a private umask.
+
+```ini
+[Service]
+ExecStartPre=-/usr/bin/timeout 5 /usr/bin/python3 -I -B /path/to/faststart.py /path/to/pair.json
+```
+
+The helper checks both selections, fetches both descriptors without redirects,
+verifies hashes and services, and checks TCP access to the media port. It
+writes temporary maps only after both pass. Missing devices or changed XML
+leave discovery to the vendor. Existing native restart files take precedence.
+Run the normal readiness check and verify a catalog browse from a controller.
+If the pair changes, disable the hook, rediscover, and verify the new profile.
+Remove the drop-in and reload systemd to revert on the next service start.
