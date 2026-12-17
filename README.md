@@ -133,3 +133,25 @@ leave discovery to the vendor. Existing native restart files take precedence.
 Run the normal readiness check and verify a catalog browse from a controller.
 If the pair changes, disable the hook, rediscover, and verify the new profile.
 Remove the drop-in and reload systemd to revert on the next service start.
+
+### Optional renderer announcement patch
+
+[discovery.patch](convostreamer/discovery.patch) targets Michael Glad’s
+ConvoProxy build 1072. Apply it with `patch -p1 < /path/to/discovery.patch`
+in a disposable source copy, alongside the optional name patch if used.
+Run `go test -vet=off -run 'TestDiscoverySequence|TestStreamerFriendlyName'`
+with the matching modules before rebuilding. The upstream excerpts retain
+the [ConvoProxy license](convostreamer/ConvoProxy-LICENSE).
+
+The original startup sequence repeatedly withdraws active UPnP advertisements
+over roughly 70 seconds. Some controllers drop the selected renderer and retry.
+The patch withdraws stale entries once, sends three rounds of live notices
+200 ms apart, and corrects the MediaRenderer device type. Periodic refresh,
+audio processing and renderer IDs are unchanged. This trades a short burst
+of LAN traffic for fewer invalidations. The patch is opt-in at build time.
+
+For a comparison, start the controller and bridge together on an established
+network. Check the first renderer subscription, confirm no later startup
+withdrawal and watch for reconnects for at least 90 seconds. Test catalog
+browsing separately. Keep the previous binary and its service checksum
+together for rollback. The test measures discovery, not audio quality.

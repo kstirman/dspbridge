@@ -1,0 +1,123 @@
+--- a/ohproxy.go
++++ b/ohproxy.go
+@@ -2360,7 +2360,7 @@
+ 
+ var targets = []tuple{
+ 	{false, "device.xml", "::urn:schemas-upnp-org:service:ContentDirectory:1", "urn:schemas-upnp-org:service:ContentDirectory:1"},
+-	{true, "device_streamer.xml", "::urn:schemas-upnp-org:service:MediaRenderer:1", "urn:schemas-upnp-org:service:MediaRenderer:1"},
++	{true, "device_streamer.xml", "::urn:schemas-upnp-org:device:MediaRenderer:1", "urn:schemas-upnp-org:device:MediaRenderer:1"},
+ 	{true, "device_streamer.xml", "::urn:schemas-upnp-org:service:AVTransport:1", "urn:schemas-upnp-org:service:AVTransport:1"},
+ 	{true, "device_streamer.xml", "::urn:schemas-upnp-org:service:RenderingControl:1", "urn:schemas-upnp-org:service:RenderingControl:1"},
+ 	{true, "device_streamer.xml", "::urn:schemas-upnp-org:service:ConnectionManager:1", "urn:schemas-upnp-org:service:ConnectionManager:1"},
+@@ -2408,31 +2408,34 @@
+ 	conn.WriteTo([]byte(out), nil, dst)
+ }
+ 
++// Withdraw stale entries once before advertising. Never invalidate a live
++// renderer while controllers are still subscribing to its services.
++func startupNotices(devu string, server bool, rounds int, emit func(tuple, string), pause func()) {
++	id := "uuid:" + strings.TrimPrefix(devu, "uuid:")
++	entries := []tuple{
++		{true, "device_streamer.xml", "::upnp:rootdevice", "upnp:rootdevice"},
++		{true, "device_streamer.xml", "", id},
++	}
++	for _, target := range targets {
++		if server || target.streamer {
++			entries = append(entries, target)
++		}
++	}
++	for _, entry := range entries {
++		emit(entry, "byebye")
++	}
++	for i := 0; i < rounds; i++ {
++		pause()
++		for _, entry := range entries {
++			emit(entry, "alive")
++		}
++	}
++}
++
+ func send_byebye_alive(conn *ipv4.PacketConn, ip string, itr int, devu string) {
+-	for itr != 0 {
+-		itr--
+-
+-		// Root device
+-		ppp1 := tuple{true, "device_streamer.xml" /* usn */, "::upnp:rootdevice" /* nt */, "upnp:rootdevice"}
+-		send_notify(conn, ip, ppp1, "byebye")
+-		send_notify(conn, ip, ppp1, "alive")
+-
+-		// Embedded device
+-		xx := fmt.Sprintf("uuid:%s", devu)
+-		ppp2 := tuple{true, "device_streamer.xml" /* usn */, "" /* nt */, xx}
+-		send_notify(conn, ip, ppp2, "byebye")
+-		send_notify(conn, ip, ppp2, "alive")
+-
+-		// Services
+-		for _, pp := range targets {
+-			if len(music_server) == 0 && pp.loc == "device.xml" {
+-				continue
+-			}
+-			send_notify(conn, ip, pp, "byebye")
+-			send_notify(conn, ip, pp, "alive")
+-			time.Sleep(time.Duration(time.Second * 5))
+-		}
+-	}
++	startupNotices(devu, len(music_server) > 0, itr, func(entry tuple, verb string) {
++		send_notify(conn, ip, entry, verb)
++	}, func() { time.Sleep(200 * time.Millisecond) })
+ }
+ 
+ func ohproxy_alive(conn *ipv4.PacketConn, ip string, itr int, devu string) {
+--- /dev/null
++++ b/announcements_test.go
+@@ -0,0 +1,50 @@
++package main
++
++import "testing"
++
++func TestDiscoverySequence(t *testing.T) {
++	for _, server := range []bool{false, true} {
++		withdrawn, live := map[tuple]int{}, map[tuple]int{}
++		round := 0
++		startupNotices("uuid:test", server, 3, func(entry tuple, verb string) {
++			if !server && !entry.streamer {
++				t.Fatal("unexpected server advertisement")
++			}
++			switch verb {
++			case "byebye":
++				if round != 0 {
++					t.Fatal("late withdrawal")
++				}
++				withdrawn[entry]++
++			case "alive":
++				live[entry]++
++				if live[entry] != round {
++					t.Fatal("missing or repeated notice in round")
++				}
++			default:
++				t.Fatal(verb)
++			}
++		}, func() { round++ })
++		count := 6
++		if server {
++			count++
++		}
++		if len(live) != count || len(withdrawn) != count || round != 3 {
++			t.Fatal("incorrect startup sequence")
++		}
++		for entry, n := range live {
++			if n != 3 || withdrawn[entry] != 1 {
++				t.Fatal(entry)
++			}
++		}
++		for _, nt := range []string{"uuid:test", "upnp:rootdevice", "urn:schemas-upnp-org:device:MediaRenderer:1"} {
++			found := false
++			for entry := range live {
++				found = found || entry.nt == nt
++			}
++			if !found {
++				t.Fatal(nt)
++			}
++		}
++	}
++}
