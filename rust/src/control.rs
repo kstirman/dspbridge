@@ -55,7 +55,16 @@ fn transform(e: &mut Element, from: &str, to: &str, forward: bool) -> Result<()>
     }
     Ok(())
 }
-pub fn outgoing(c: &Config, body: &str) -> Result<String> {
+// Only the controller that supplied a protected URL may get it back.
+// Never use forwarded headers to determine the controller on this LAN.
+#[derive(Clone)]
+pub struct Mapping {
+    pub link: String,
+    pub source: String,
+    owner: Ipv4Addr,
+    issued: std::time::Instant,
+}
+fn outgoing(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
     ensure!(!body.contains("<!DOCTYPE"), "DTD");
     let mut doc = Element::parse(body.as_bytes())?;
     let action = doc
@@ -87,15 +96,24 @@ pub fn outgoing(c: &Config, body: &str) -> Result<String> {
         "unsupported origin"
     );
     let mut map = c.map.lock().unwrap();
-    let link = if let Some((u, _)) = map.iter().find(|(_, s)| *s == uri) {
-        u.clone()
+    let link = if let Some(entry) = map
+        .iter_mut()
+        .find(|entry| entry.source == uri && entry.owner == peer)
+    {
+        entry.issued = std::time::Instant::now();
+        entry.link.clone()
     } else {
         let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
         let u = format!("http://{}/audio/{}.wav", c.addr, id.trim());
         if map.len() >= 64 {
             map.pop_front();
         }
-        map.push_back((u.clone(), uri.clone()));
+        map.push_back(Mapping {
+            link: u.clone(),
+            source: uri.clone(),
+            owner: peer,
+            issued: std::time::Instant::now(),
+        });
         u
     };
     drop(map);
@@ -107,14 +125,22 @@ pub fn outgoing(c: &Config, body: &str) -> Result<String> {
     }
     Ok(result)
 }
-fn incoming(c: &Config, body: &str) -> Result<String> {
+fn incoming(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
     if !body.contains("/audio/") {
         return Ok(body.to_owned());
     }
     let mut doc = Element::parse(body.as_bytes())?;
     let links = c.map.lock().unwrap().clone();
-    for (link, source) in links {
-        if body.contains(&link) && !queue::qobuz(&source) {
+    for Mapping {
+        link,
+        source,
+        owner,
+        issued,
+    } in links
+    {
+        let visible = !queue::qobuz(&source)
+            || (owner == peer && issued.elapsed() < Duration::from_secs(7200));
+        if body.contains(&link) && visible {
             transform(&mut doc, &link, &source, false)?
         }
     }
@@ -170,7 +196,7 @@ pub fn relay(c: &Config, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox>
         let mut body = String::new();
         r.as_reader().take(524289).read_to_string(&mut body)?;
         ensure!(body.len() <= 524288, "size");
-        q.send_bytes(outgoing(c, &body)?.as_bytes())
+        q.send_bytes(outgoing(c, &body, peer)?.as_bytes())
     } else {
         q.call()
     };
@@ -196,7 +222,8 @@ pub fn relay(c: &Config, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox>
     let mut body = String::new();
     res.into_reader().take(1048577).read_to_string(&mut body)?;
     ensure!(body.len() <= 1048576, "response");
-    let mut out = Response::from_data(incoming(c, &body)?.into_bytes()).with_status_code(status);
+    let mut out =
+        Response::from_data(incoming(c, &body, peer)?.into_bytes()).with_status_code(status);
     for header in headers {
         out.add_header(header)
     }
@@ -208,10 +235,16 @@ fn queue() {
     for key in ["Current", "Next"] {
         let uri = "http://127.0.0.1:9790/minimserver/a.flac";
         let body=format!("<Envelope><Body><Set><{key}URI>{uri}</{key}URI><{key}URIMetaData>&lt;DIDL&gt;&lt;res&gt;{uri}&lt;/res&gt;&lt;/DIDL&gt;</{key}URIMetaData></Set></Body></Envelope>");
-        let out = outgoing(&c, &body).unwrap();
+        let out = outgoing(&c, &body, Ipv4Addr::LOCALHOST).unwrap();
         assert!(!out.contains(uri));
         assert_eq!(out.matches("/audio/").count(), 2);
-        assert_eq!(incoming(&c, &out).unwrap().matches(uri).count(), 2);
+        assert_eq!(
+            incoming(&c, &out, Ipv4Addr::LOCALHOST)
+                .unwrap()
+                .matches(uri)
+                .count(),
+            2
+        );
     }
     assert_eq!(c.map.lock().unwrap().len(), 1);
 }
@@ -227,10 +260,34 @@ fn protected_stream_uses_opaque_link() {
     );
     for key in ["Current", "Next"] {
         let request = format!("<Envelope><Body><Set><{key}URI>{uri}</{key}URI><{key}URIMetaData>{didl}</{key}URIMetaData></Set></Body></Envelope>");
-        let body = outgoing(&c, &request).unwrap();
+        let body = outgoing(&c, &request, Ipv4Addr::LOCALHOST).unwrap();
         assert_eq!(body.matches("/audio/").count(), 2);
         assert!(!body.contains("one=1"));
-        assert!(!incoming(&c, &body).unwrap().contains("one=1"));
-        assert_eq!(c.map.lock().unwrap()[0].1, src);
+        assert!(!incoming(&c, &body, Ipv4Addr::new(127, 0, 0, 2))
+            .unwrap()
+            .contains("one=1"));
+        let reply = incoming(&c, &body, Ipv4Addr::LOCALHOST).unwrap();
+        assert_eq!(reply.matches("one=1").count(), 2);
+        assert_eq!(c.map.lock().unwrap()[0].source, src);
     }
+}
+
+#[test]
+fn track_identity_scoped_to_originating_controller() {
+    let c = config_test();
+    let source = "https://streaming-qobuz-std.akamaized.net/synthetic";
+    let a = Ipv4Addr::LOCALHOST;
+    let b = Ipv4Addr::new(127, 0, 0, 2);
+    let set =
+        format!("<Envelope><Body><Set><CurrentURI>{source}</CurrentURI></Set></Body></Envelope>");
+    outgoing(&c, &set, a).unwrap();
+    outgoing(&c, &set, b).unwrap();
+    let link = c.map.lock().unwrap()[0].link.clone();
+    assert_ne!(link, c.map.lock().unwrap()[1].link);
+    let pos =
+        format!("<GetPositionInfoResponse><TrackURI>{link}</TrackURI></GetPositionInfoResponse>");
+    assert!(incoming(&c, &pos, a).unwrap().contains(source));
+    assert!(!incoming(&c, &pos, b).unwrap().contains(source));
+    c.map.lock().unwrap()[0].issued -= Duration::from_secs(7201);
+    assert!(!incoming(&c, &pos, a).unwrap().contains(source));
 }

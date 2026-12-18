@@ -24,7 +24,7 @@ struct Config {
     client: ureq::Agent,
     queue: Arc<Mutex<queue::Queue>>,
     prefetch: Arc<std::sync::atomic::AtomicBool>,
-    map: Mutex<VecDeque<(String, String)>>,
+    map: Mutex<VecDeque<control::Mapping>>,
 }
 impl Config {
     fn local_flac(&self, s: &str) -> bool {
@@ -71,8 +71,8 @@ fn handle(c: &Config, r: &mut Request) -> Result<ResponseBox> {
             .lock()
             .unwrap()
             .iter()
-            .find(|(u, _)| u == &link)
-            .map(|(_, s)| s.clone())
+            .find(|entry| entry.link == link)
+            .map(|entry| entry.source.clone())
             .context("unknown")?;
         return audio::serve(
             c,
