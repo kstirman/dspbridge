@@ -64,7 +64,24 @@ pub struct Mapping {
     owner: Ipv4Addr,
     issued: std::time::Instant,
 }
+// Optional coarse display hints. Never include a controller address or source identifier.
+fn marker(profile: &str, agent: &str, provider: bool) -> &'static str {
+    if !agent.starts_with("JPLAY/") {
+        return "";
+    }
+    match (profile, provider) {
+        ("fir", true) => "jfq-",
+        ("fir", false) => "jfl-",
+        ("flat", true) => "jnq-",
+        ("flat", false) => "jnl-",
+        _ => "",
+    }
+}
+#[cfg(test)]
 fn outgoing(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
+    tagged(c, body, peer, "", "")
+}
+fn tagged(c: &Config, body: &str, peer: Ipv4Addr, profile: &str, agent: &str) -> Result<String> {
     ensure!(!body.contains("<!DOCTYPE"), "DTD");
     let mut doc = Element::parse(body.as_bytes())?;
     let action = doc
@@ -95,16 +112,22 @@ fn outgoing(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
         c.local_flac(&uri) || queue::qobuz(&uri),
         "unsupported origin"
     );
+    let label = marker(profile, agent, queue::qobuz(&uri));
+    let prefix = format!("http://{}/audio/{}", c.addr, label);
     let mut map = c.map.lock().unwrap();
-    let link = if let Some(entry) = map
-        .iter_mut()
-        .find(|entry| entry.source == uri && entry.owner == peer)
-    {
+    let link = if let Some(entry) = map.iter_mut().find(|entry| {
+        entry.source == uri
+            && entry.owner == peer
+            && entry
+                .link
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.len() == 40)
+    }) {
         entry.issued = std::time::Instant::now();
         entry.link.clone()
     } else {
         let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
-        let u = format!("http://{}/audio/{}.wav", c.addr, id.trim());
+        let u = format!("{}{}.wav", prefix, id.trim());
         if map.len() >= 64 {
             map.pop_front();
         }
@@ -196,7 +219,21 @@ pub fn relay(c: &Config, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox>
         let mut body = String::new();
         r.as_reader().take(524289).read_to_string(&mut body)?;
         ensure!(body.len() <= 524288, "size");
-        q.send_bytes(outgoing(c, &body, peer)?.as_bytes())
+        let profile = if env::var("FRAME_SIGNAL").as_deref() == Ok("1") {
+            env::var("PROFILE").unwrap_or_default()
+        } else {
+            String::new()
+        };
+        q.send_bytes(
+            tagged(
+                c,
+                &body,
+                peer,
+                &profile,
+                field(r, "User-Agent").unwrap_or(""),
+            )?
+            .as_bytes(),
+        )
     } else {
         q.call()
     };
@@ -290,4 +327,31 @@ fn track_identity_scoped_to_originating_controller() {
     assert!(!incoming(&c, &pos, b).unwrap().contains(source));
     c.map.lock().unwrap()[0].issued -= Duration::from_secs(7201);
     assert!(!incoming(&c, &pos, a).unwrap().contains(source));
+}
+
+#[test]
+fn optional_display_hint_is_scoped_to_submission() {
+    let c = config_test();
+    let a = Ipv4Addr::LOCALHOST;
+    let set="<Envelope><Body><Set><NextURI>https://streaming-qobuz-std.akamaized.net/synthetic</NextURI></Set></Body></Envelope>";
+    for (profile, agent, label) in [
+        ("fir", "JPLAY/1", "jfq-"),
+        ("flat", "JPLAY/1", "jnq-"),
+        ("fir", "Unknown", ""),
+        ("", "JPLAY/1", ""),
+    ] {
+        let out = tagged(&c, set, a, profile, agent).unwrap();
+        let rest = out
+            .split("/audio/")
+            .nth(1)
+            .unwrap()
+            .split(".wav")
+            .next()
+            .unwrap();
+        assert_eq!(rest.len(), 36 + label.len());
+        assert!(rest.starts_with(label));
+        assert!(!out.contains("synthetic"));
+    }
+    assert_eq!(marker("fir", "JPLAY/1", false), "jfl-");
+    assert_eq!(marker("flat", "JPLAY/1", false), "jnl-");
 }
