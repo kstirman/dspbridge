@@ -56,29 +56,90 @@ fn interval(r: &str, n: u64) -> Result<(u64, u64)> {
     ensure!(x <= y, "range");
     Ok((x, y))
 }
-struct Pipe {
-    children: Vec<Child>,
-}
+struct Pipe(Child);
 impl Drop for Pipe {
     fn drop(&mut self) {
-        for c in &mut self.children {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 impl Read for Pipe {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        self.children[1].stdout.as_mut().unwrap().read(b)
+        self.0.stdout.as_mut().unwrap().read(b)
     }
 }
 const HISTORY: usize = 65536 * 16;
+
+// Symphonia requires Sync even for single-owner, non-seekable media.
+struct Source<R>(Mutex<R>);
+impl<R: Read> Read for Source<R> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.0.get_mut().unwrap().read(b)
+    }
+}
+
+fn decode(
+    input: impl Read + Send + 'static,
+    rate: u32,
+    frames: u32,
+    mut emit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    use symphonia_bundle_flac::{FlacDecoder, FlacReader};
+    use symphonia_core::{
+        audio::{AudioBufferRef, Signal},
+        codecs::Decoder,
+        formats::FormatReader,
+        io::{MediaSourceStream, ReadOnlySource},
+    };
+    let source = ReadOnlySource::new(Source(Mutex::new(input)));
+    let stream = MediaSourceStream::new(Box::new(source), Default::default());
+    let mut reader = FlacReader::try_new(stream, &Default::default())?;
+    let track = reader.default_track().context("missing FLAC track")?;
+    let mut decoder = FlacDecoder::try_new(&track.codec_params, &Default::default())?;
+    let mut pcm = Vec::new();
+    let mut count = 0;
+    while count < frames as usize {
+        let packet = reader.next_packet()?;
+        ensure!(packet.ts() == count as u64, "discontinuous FLAC");
+        let AudioBufferRef::S32(block) = decoder.decode(&packet)? else {
+            anyhow::bail!("unexpected FLAC sample type");
+        };
+        ensure!(
+            block.spec().rate == rate && block.spec().channels.count() == 2,
+            "format changed"
+        );
+        let n = block.frames();
+        ensure!(n > 0 && n <= frames as usize - count, "FLAC frame count");
+        // S32 is left-justified for both 16- and 24-bit sources.
+        pcm.clear();
+        pcm.reserve(n * 16);
+        for (&l, &r) in block.chan(0).iter().zip(block.chan(1)) {
+            for sample in [l, r] {
+                pcm.extend_from_slice(&(sample as f64 / 2147483648.0).to_le_bytes());
+            }
+        }
+        emit(&pcm)?;
+        count += n;
+    }
+    Ok(())
+}
+
+fn remember(ring: &mut [u8], pos: &mut usize, data: &[u8]) {
+    let n = data.len().min(ring.len());
+    let data = &data[data.len() - n..];
+    let first = n.min(ring.len() - *pos);
+    ring[*pos..*pos + first].copy_from_slice(&data[..first]);
+    ring[..n - first].copy_from_slice(&data[first..]);
+    *pos = (*pos + n) % ring.len();
+}
+
 fn pipeline(
     c: &Config,
     id: &str,
     previous: Option<Arc<Vec<u8>>>,
-    mut input: impl Read + Send + 'static,
+    input: impl Read + Send + 'static,
     rate: u32,
+    frames: u32,
 ) -> Result<Pipe> {
     let profile = env::var("PROFILE").unwrap_or_else(|_| "unity".into());
     ensure!(
@@ -87,69 +148,62 @@ fn pipeline(
     );
     let conf = format!("{profile}-{rate}.yml");
     ensure!(fs::metadata(&conf)?.is_file(), "missing profile");
-    let mut p = Pipe { children: vec![] };
-    p.children.push(
-        Command::new("ffmpeg")
-            .args([
-                "-nostdin", "-v", "error", "-threads", "1", "-f", "flac", "-i", "pipe:0", "-map",
-                "0:a:0", "-f", "f64le", "pipe:1",
-            ])
+    let mut p = Pipe(
+        Command::new(env::var("CAMILLA")?)
+            .arg(conf)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?,
     );
-    let mut feed = p.children[0].stdin.take().unwrap();
-    let mut pcm = p.children[0].stdout.take().unwrap();
-    thread::spawn(move || {
-        let _ = std::io::copy(&mut input, &mut feed);
-        let _ = feed.flush();
-    });
-    let mut cam = Command::new(env::var("CAMILLA")?);
-    cam.arg(conf).stdout(Stdio::piped()).stderr(Stdio::null());
-    if profile == "fir" {
-        let mut child = cam.stdin(Stdio::piped()).spawn()?;
-        let mut dst = child.stdin.take().unwrap();
-        p.children.push(child);
-        let history = c.queue.clone();
-        let key = id.to_owned();
-        let primed = previous.is_some();
-        thread::spawn(move || {
-            let mut ring = vec![0; HISTORY];
-            if let Some(previous) = previous {
-                if dst.write_all(&previous).is_err() {
-                    return;
-                }
-                ring.copy_from_slice(&previous);
+    let mut dst = p.0.stdin.take().unwrap();
+    let history = c.queue.clone();
+    let key = id.to_owned();
+    let fir = profile == "fir";
+    let primed = fir && previous.is_some();
+    thread::Builder::new().name("flac".into()).spawn(move || {
+        let mut ring = fir.then(|| vec![0; HISTORY]);
+        let mut pos = 0;
+        if let (Some(tail), Some(buf)) = (previous, ring.as_mut()) {
+            if dst.write_all(&tail).is_err() {
+                return;
             }
-            let mut pos = 0;
-            let mut buf = [0; 32768];
-            while let Ok(n) = pcm.read(&mut buf) {
-                if n == 0 {
-                    ring.rotate_left(pos);
-                    history.lock().unwrap().save(key, rate, ring);
-                    return;
-                }
-                let first = n.min(HISTORY - pos);
-                ring[pos..pos + first].copy_from_slice(&buf[..first]);
-                ring[..n - first].copy_from_slice(&buf[first..n]);
-                pos = (pos + n) % HISTORY;
-                if dst.write_all(&buf[..n]).is_err() {
-                    return;
-                }
-            }
-        });
-        if primed {
-            let skip = 65536 * 6;
-            ensure!(
-                std::io::copy(&mut p.by_ref().take(skip), &mut std::io::sink())? == skip,
-                "history"
-            );
+            buf.copy_from_slice(&tail);
         }
-    } else {
-        p.children.push(cam.stdin(pcm).spawn()?);
+        let result = decode(input, rate, frames, |pcm| {
+            dst.write_all(pcm)?;
+            if let Some(buf) = ring.as_mut() {
+                remember(buf, &mut pos, pcm);
+            }
+            Ok(())
+        });
+        if let (Ok(()), Some(mut buf)) = (result, ring) {
+            buf.rotate_left(pos);
+            history.lock().unwrap().save(key, rate, buf);
+        }
+    })?;
+    if primed {
+        let skip = 65536 * 6;
+        ensure!(
+            std::io::copy(&mut p.by_ref().take(skip), &mut std::io::sink())? == skip,
+            "history"
+        );
     }
     Ok(p)
+}
+
+#[test]
+fn tail_wraps_and_replaces() {
+    let mut ring = [0; 4];
+    let mut pos = 0;
+    for data in [&[1, 2, 3][..], &[4, 5], &[6, 7, 8, 9, 10]] {
+        remember(&mut ring, &mut pos, data);
+        let mut ordered = ring;
+        ordered.rotate_left(pos);
+        assert_eq!(ordered[3], *data.last().unwrap());
+    }
+    ring.rotate_left(pos);
+    assert_eq!(ring, [7, 8, 9, 10]);
 }
 pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Result<ResponseBox> {
     ensure!(c.local_flac(source) || queue::qobuz(source), "origin");
@@ -177,6 +231,7 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
             previous,
             Cursor::new(b).chain(input),
             rate,
+            size / 6,
         )?);
         ensure!(
             std::io::copy(&mut bytes.by_ref().take(x), &mut std::io::sink())? == x,
@@ -228,4 +283,33 @@ fn formats() {
             .copy_from_slice(&((44100u64 << 44) | (ch << 41) | (15 << 36) | count).to_be_bytes());
         assert_eq!(info(&b).is_ok(), ok);
     }
+}
+
+#[test]
+fn native_block_validation() {
+    // Single 256-frame stereo silence block, 16 bits. No external tools needed.
+    let data: [u8; 56] = [
+        102, 76, 97, 67, 128, 0, 0, 34, 1, 0, 1, 0, 0, 0, 0, 0, 4, 56, 10, 196, 66, 240, 0, 0, 1,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 248, 137, 24, 0, 68, 0, 0, 0, 0, 0,
+        0, 51, 222,
+    ];
+    let mut output = Vec::new();
+    decode(Cursor::new(data), 44100, 256, |chunk| {
+        output.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(output, vec![0; 256 * 16]);
+    for (len, rate, n) in [
+        (55, 44100, 256),
+        (56, 48000, 256),
+        (56, 44100, 255),
+        (56, 44100, 257),
+    ] {
+        assert!(decode(Cursor::new(data[..len].to_vec()), rate, n, |_| Ok(())).is_err());
+    }
+    assert!(decode(Cursor::new(data), 44100, 256, |_| anyhow::bail!(
+        "cancelled"
+    ))
+    .is_err());
 }

@@ -6,6 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+symphonia-core = "0.5.5"
+symphonia-bundle-flac = "0.5.5"
 tiny_http = "0.12"
 ureq = {version="2.12",default-features=false,features=["tls"]}
 socket2 = {version="0.5",features=["all"]}

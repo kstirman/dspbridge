@@ -1,6 +1,6 @@
 # DSPBridge Rust preview
 
-This optional Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Obtain FFmpeg, CamillaDSP and any vendor descriptor separately. The existing service is independent.
+This optional Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Obtain CamillaDSP and any vendor descriptor separately. FFmpeg is used by the test and profile tools only. The existing service is independent.
 
 ## Scope
 
@@ -8,11 +8,11 @@ Use a trusted isolated IPv4 /24. The controller interface accepts unauthenticate
 
 The target must expose /description.xml with URLBase and the AVTransport, RenderingControl and ConnectionManager service paths used in src/control.rs. Startup checks its UDN. The new renderer advertises its own UUID and uses a bounded in-memory map of 64 stream URLs. It does not store a playlist or restore a queue after restart.
 
-Processing accepts local MinimServer HTTP FLAC under /minimserver/ on the same IPv4 address, port 9790. SOURCE_PORT can override the port. Use stereo 16- or 24-bit sources with valid STREAMINFO lengths and the six rates in profiles.py. FFmpeg decodes to float64. CamillaDSP runs at unity gain and emits packed 24-bit samples. Rust frames the WAV to the original sample count. Seek requests reprocess from the start, which can be slow. Unsupported inputs can fail at selection or fetch. DSD and automatic fallback are unsupported.
+Processing accepts local MinimServer HTTP FLAC under /minimserver/ on the same IPv4 address, port 9790. SOURCE_PORT can override the port. Use stereo 16- or 24-bit sources with valid STREAMINFO lengths and the six rates in profiles.py. Symphonia decodes FLAC blocks in Rust and interleaves them as little-endian float64 for CamillaDSP. The decoder requires consecutive sample timestamps and a known total frame count. Decoding failures can truncate the HTTP response. There is no FFmpeg fallback. CamillaDSP runs at unity gain and emits packed 24-bit samples. Rust frames the WAV to the original sample count. Seek requests reprocess from the start, which can be slow. Unsupported inputs can fail at selection or fetch. DSD and automatic fallback are unsupported.
 
 ## Build and verify
 
-Use a clean checkout with stable Rust, Python 3, FFmpeg and a CamillaDSP 2.0.1 executable. Set CAMILLA to its absolute path. From this directory run
+Use stable Rust for the build. Tests also need Python 3, FFmpeg and a CamillaDSP 2.0.1 executable. Set CAMILLA to its absolute path. From this directory run
 
 ```sh
 cargo test --locked --release
@@ -47,3 +47,24 @@ The boundary test uses synthetic impulses and two distinct FLAC sources with non
 ## Optional Frame display hints
 
 Set FRAME_SIGNAL=1 for the fir or flat launch profiles to identify JPLAY submissions by their JPLAY/ user agent. Opaque media IDs gain a short prefix. The first letter j denotes the player, f or n indicates convolution or flat, and q or l indicates Qobuz or local. This discloses the route to the renderer and other observers on the trusted LAN. It adds no title or signed source. The default remains off. See the companion Listening Room Frame SIGNAL.md for limits and configuration.
+
+## Reproducible decoder comparison on Linux
+
+Set CAMILLA to the absolute CamillaDSP executable. Build the earlier renderer at commit 36e927d in a separate checkout and set BEFORE to its absolute executable path. From this checkout's rust directory, after building the candidate, run the following in Bash with loopback ports 19013 and 19014 free. Keep the results outside Git.
+
+```sh
+set -euo pipefail
+python3 -B -m unittest test_bench
+src="$PWD"
+work=$(mktemp -d)
+cd "$work"
+python3 "$src/bench_profiles.py"
+python3 "$src/bench.py" --binary "before=$BEFORE" --binary "after=$src/target/release/dspbridge-rust" > runs.jsonl
+python3 "$src/bench_report.py" < runs.jsonl > medians.jsonl
+```
+
+The driver starts a fresh bridge process per trial with loopback source and target. It uses seeded stereo signals with nonaligned endings, one warmup and five measured runs in alternating order. Use --seconds to change the default 30 seconds of audio. For custom positive repeat counts pass --repeats N and give bench_report.py the same N as its first argument. One --binary is sufficient for a baseline. The optional --encoder path times a separate FFmpeg, float CamillaDSP and wav24 encoder chain without the vendor controller, proxy or network. Treat that row as a component reference only.
+
+Synthetic profiles exercise flat gain, three biquads and stereo FIR at 44.1 and 96 kHz. The 192 kHz case uses unity. For real profiles use a private scratch copy of the same filenames and raw coefficients. EQ uses the flat launch mode with a private EQ configuration. Keep relative coefficient paths in the FIR directory. Review the scratch directory and remove it after saving the reports.
+
+The driver rejects different PCM hashes between builds. The report checks matching inputs, YAML, binary consistency and repetition counts. CPU includes process startup through reaped descendants. First-block and wall times cover the HTTP GET through 4096 PCM bytes and the full response respectively. PSS, threads and processes are sampled about every 12 ms. Read/write calls come from Linux process I/O after worker exit. Short peaks can be missed. Exclude the fixture server and client. This measures burst processing with a fresh process per track. It cannot establish real-time latency, whole-host power or audible continuity.

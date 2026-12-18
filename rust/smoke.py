@@ -49,6 +49,9 @@ def run():
     source = "http://127.0.0.1:19014/minimserver/test.flac"
     env = dict(os.environ, SOURCE_PORT="19014", LISTEN=address, RENDERER="127.0.0.1:19014",
                RENDERER_UDN="fixture", BRIDGE_UUID=str(uuid.uuid4()), BYPASS="0")
+    # The driver uses FFmpeg for fixtures. The release bridge must run without it.
+    env["CAMILLA"] = os.path.abspath(env["CAMILLA"])
+    env["PATH"] = "/nonexistent"
     p = sp.Popen(["target/release/dspbridge-rust"], env=env)
     try:
         for _ in range(60):
