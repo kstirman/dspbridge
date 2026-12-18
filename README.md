@@ -155,3 +155,7 @@ network. Check the first renderer subscription, confirm no later startup
 withdrawal and watch for reconnects for at least 90 seconds. Test catalog
 browsing separately. Keep the previous binary and its service checksum
 together for rollback. The test measures discovery, not audio quality.
+
+## Experimental Rust renderer
+
+[Build and test the opt-in Rust bridge](rust/README.md) alongside the existing service. This preview uses CamillaDSP at unity for local stereo FLAC.

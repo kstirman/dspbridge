@@ -1,0 +1,17 @@
+[package]
+name = "dspbridge-rust"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+tiny_http = "0.12"
+ureq = {version="2.12",default-features=false}
+socket2 = {version="0.5",features=["all"]}
+xmltree = "0.11"
+url = "2"
+anyhow = "1"
+
+[profile.release]
+strip = true

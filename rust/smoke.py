@@ -1,0 +1,99 @@
+"""Loopback only. Requires CAMILLA, ffmpeg and a release build."""
+import os
+import random
+import subprocess as sp
+import threading
+import time
+import tempfile
+import uuid
+import urllib.request as http
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from xml.sax.saxutils import escape
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, body):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/description.xml":
+            return self.reply(b"""<root><device><UDN>fixture</UDN>
+            <friendlyName/><modelName/><manufacturer/></device><URLBase/></root>""")
+        assert self.path == "/minimserver/test.flac"
+        try:
+            self.reply(self.server.flac)
+        except (ConnectionResetError, BrokenPipeError):
+            # HEAD probes need only the initial STREAMINFO block.
+            pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.last = ET.fromstring(body)
+        self.reply(b"<ok/>")
+
+
+def run():
+    server = ThreadingHTTPServer(("127.0.0.1", 19014), Fixture)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = "127.0.0.1:19013"
+    base = "http://" + address
+    source = "http://127.0.0.1:19014/minimserver/test.flac"
+    env = dict(os.environ, SOURCE_PORT="19014", LISTEN=address, RENDERER="127.0.0.1:19014",
+               RENDERER_UDN="fixture", BRIDGE_UUID=str(uuid.uuid4()), BYPASS="0")
+    p = sp.Popen(["target/release/dspbridge-rust"], env=env)
+    try:
+        for _ in range(60):
+            if p.poll() is not None:
+                raise RuntimeError("bridge stopped")
+            try:
+                with http.urlopen(base + "/device.xml", timeout=2) as resp:
+                    assert b"DSPBridge Rust" in resp.read()
+                break
+            except OSError:
+                time.sleep(.05)
+        for key in ("Current", "Next"):
+            action = "SetAVTransportURI" if key == "Current" else "SetNextAVTransportURI"
+            didl = escape(f"<DIDL><res>{source}</res></DIDL>")
+            body = f"""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+              <s:Body><u:{action} xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+              <{key}URI>{source}</{key}URI><{key}URIMetaData>{didl}</{key}URIMetaData>
+              </u:{action}></s:Body></s:Envelope>"""
+            with http.urlopen(base + "/AVTransport/control", body.encode(), timeout=4):
+                pass
+            link = server.last.findtext(".//" + key + "URI")
+            assert link.startswith(base + "/audio/")
+            assert link in server.last.findtext(".//" + key + "URIMetaData")
+        for rate, bits in [(44100, 16), (48000, 24), (88200, 16), (96000, 24),
+                           (176400, 24), (192000, 24)]:
+            data = random.Random(rate).randbytes((rate * 2 + 17) * 2 * (bits // 8))
+            cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
+            with tempfile.NamedTemporaryFile(suffix=".flac") as tmp:
+                sp.run(cmd + ["-f", f"s{bits}le", "-ar", str(rate), "-ac", "2",
+                          "-i", "-", tmp.name], input=data, check=True)
+                server.flac = tmp.read()
+            reference = sp.check_output(cmd + ["-i", "-", "-f", "s24le", "-"],
+                                        input=server.flac)
+            with http.urlopen(http.Request(link, method="HEAD"), timeout=5) as r:
+                assert int(r.headers["Content-Length"]) == len(reference) + 44
+            with http.urlopen(link, timeout=8) as r:
+                wave = r.read()
+                assert wave[:4] == b"RIFF" and wave[44:] == reference
+            with http.urlopen(http.Request(link, headers={"Range": "bytes=-1001"}), timeout=8) as r:
+                assert r.status == 206 and r.read() == wave[-1001:]
+            print(rate, bits, len(reference), "PCM and range passed")
+    finally:
+        p.terminate()
+        p.wait(timeout=5)
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    run()
