@@ -62,6 +62,15 @@ pub fn outgoing(c: &Config, body: &str) -> Result<String> {
         .get_child("Body")
         .and_then(|b| b.children.iter().find_map(XMLNode::as_element))
         .context("soap")?;
+    let next = action.get_child("NextURI").is_some();
+    if next
+        && action
+            .get_child("NextURI")
+            .and_then(Element::get_text)
+            .is_none_or(|s| s.is_empty())
+    {
+        c.queue.lock().unwrap().select("", true);
+    }
     let Some(uri) = action
         .get_child("CurrentURI")
         .or_else(|| action.get_child("NextURI"))
@@ -73,7 +82,10 @@ pub fn outgoing(c: &Config, body: &str) -> Result<String> {
     if uri.is_empty() || std::env::var("BYPASS").as_deref() == Ok("1") {
         return Ok(body.into());
     }
-    ensure!(c.local_flac(&uri), "local FLAC required");
+    ensure!(
+        c.local_flac(&uri) || queue::qobuz(&uri),
+        "unsupported origin"
+    );
     let mut map = c.map.lock().unwrap();
     let link = if let Some((u, _)) = map.iter().find(|(_, s)| *s == uri) {
         u.clone()
@@ -88,7 +100,12 @@ pub fn outgoing(c: &Config, body: &str) -> Result<String> {
     };
     drop(map);
     transform(&mut doc, &uri, &link, true)?;
-    xml(&doc)
+    let result = xml(&doc)?;
+    c.queue.lock().unwrap().select(&link, next);
+    if next && !cfg!(test) {
+        queue::warm(c, link, uri)
+    }
+    Ok(result)
 }
 fn incoming(c: &Config, body: &str) -> Result<String> {
     if !body.contains("/audio/") {
@@ -97,7 +114,7 @@ fn incoming(c: &Config, body: &str) -> Result<String> {
     let mut doc = Element::parse(body.as_bytes())?;
     let links = c.map.lock().unwrap().clone();
     for (link, source) in links {
-        if body.contains(&link) {
+        if body.contains(&link) && !queue::qobuz(&source) {
             transform(&mut doc, &link, &source, false)?
         }
     }
@@ -197,4 +214,23 @@ fn queue() {
         assert_eq!(incoming(&c, &out).unwrap().matches(uri).count(), 2);
     }
     assert_eq!(c.map.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn protected_stream_uses_opaque_link() {
+    let c = config_test();
+    let src = "https://streaming-qobuz-sec.akamaized.net/example?one=1&two=2";
+    let uri = src.replace('&', "&amp;");
+    let didl = format!(
+        "&lt;DIDL&gt;&lt;res&gt;{}&lt;/res&gt;&lt;/DIDL&gt;",
+        uri.replace('&', "&amp;")
+    );
+    for key in ["Current", "Next"] {
+        let request = format!("<Envelope><Body><Set><{key}URI>{uri}</{key}URI><{key}URIMetaData>{didl}</{key}URIMetaData></Set></Body></Envelope>");
+        let body = outgoing(&c, &request).unwrap();
+        assert_eq!(body.matches("/audio/").count(), 2);
+        assert!(!body.contains("one=1"));
+        assert!(!incoming(&c, &body).unwrap().contains("one=1"));
+        assert_eq!(c.map.lock().unwrap()[0].1, src);
+    }
 }

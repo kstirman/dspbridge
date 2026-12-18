@@ -1,2 +1,6 @@
 /target/
 /unity-*.yml
+/flat-*.yml
+/fir-*.yml
+/ch*-*.raw
+/__pycache__/

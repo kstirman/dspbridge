@@ -158,4 +158,4 @@ together for rollback. The test measures discovery, not audio quality.
 
 ## Experimental Rust renderer
 
-[Build and test the opt-in Rust bridge](rust/README.md) alongside the existing service. This preview uses CamillaDSP at unity for local stereo FLAC.
+[Build and test the opt-in Rust bridge](rust/README.md) alongside the existing service. This preview supports local and controller-supplied Qobuz FLAC, queued playback and optional matched CamillaDSP convolution profiles.

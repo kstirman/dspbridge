@@ -72,8 +72,20 @@ impl Read for Pipe {
         self.children[1].stdout.as_mut().unwrap().read(b)
     }
 }
-fn pipeline(mut input: impl Read + Send + 'static, rate: u32) -> Result<Pipe> {
-    let conf = format!("unity-{rate}.yml");
+const HISTORY: usize = 65536 * 16;
+fn pipeline(
+    c: &Config,
+    id: &str,
+    previous: Option<Arc<Vec<u8>>>,
+    mut input: impl Read + Send + 'static,
+    rate: u32,
+) -> Result<Pipe> {
+    let profile = env::var("PROFILE").unwrap_or_else(|_| "unity".into());
+    ensure!(
+        matches!(profile.as_str(), "unity" | "flat" | "fir"),
+        "profile"
+    );
+    let conf = format!("{profile}-{rate}.yml");
     ensure!(fs::metadata(&conf)?.is_file(), "missing profile");
     let mut p = Pipe { children: vec![] };
     p.children.push(
@@ -88,29 +100,66 @@ fn pipeline(mut input: impl Read + Send + 'static, rate: u32) -> Result<Pipe> {
             .spawn()?,
     );
     let mut feed = p.children[0].stdin.take().unwrap();
-    let pcm = p.children[0].stdout.take().unwrap();
-    p.children.push(
-        Command::new(env::var("CAMILLA")?)
-            .arg(conf)
-            .stdin(pcm)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?,
-    );
+    let mut pcm = p.children[0].stdout.take().unwrap();
     thread::spawn(move || {
         let _ = std::io::copy(&mut input, &mut feed);
         let _ = feed.flush();
     });
+    let mut cam = Command::new(env::var("CAMILLA")?);
+    cam.arg(conf).stdout(Stdio::piped()).stderr(Stdio::null());
+    if profile == "fir" {
+        let mut child = cam.stdin(Stdio::piped()).spawn()?;
+        let mut dst = child.stdin.take().unwrap();
+        p.children.push(child);
+        let history = c.queue.clone();
+        let key = id.to_owned();
+        let primed = previous.is_some();
+        thread::spawn(move || {
+            let mut ring = vec![0; HISTORY];
+            if let Some(previous) = previous {
+                if dst.write_all(&previous).is_err() {
+                    return;
+                }
+                ring.copy_from_slice(&previous);
+            }
+            let mut pos = 0;
+            let mut buf = [0; 32768];
+            while let Ok(n) = pcm.read(&mut buf) {
+                if n == 0 {
+                    ring.rotate_left(pos);
+                    history.lock().unwrap().save(key, rate, ring);
+                    return;
+                }
+                let first = n.min(HISTORY - pos);
+                ring[pos..pos + first].copy_from_slice(&buf[..first]);
+                ring[..n - first].copy_from_slice(&buf[first..n]);
+                pos = (pos + n) % HISTORY;
+                if dst.write_all(&buf[..n]).is_err() {
+                    return;
+                }
+            }
+        });
+        if primed {
+            let skip = 65536 * 6;
+            ensure!(
+                std::io::copy(&mut p.by_ref().take(skip), &mut std::io::sink())? == skip,
+                "history"
+            );
+        }
+    } else {
+        p.children.push(cam.stdin(pcm).spawn()?);
+    }
     Ok(p)
 }
-pub fn serve(c: &Config, source: &str, range: &str, head: bool) -> Result<ResponseBox> {
-    ensure!(c.local_flac(source), "origin");
-    let res = c.client.get(source).call()?;
-    ensure!(res.status() == 200, "source status");
-    let mut input = res.into_reader();
+pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Result<ResponseBox> {
+    ensure!(c.local_flac(source) || queue::qobuz(source), "origin");
+    let mut input = queue::input(c, id, source, head)?;
     let mut b = [0u8; 42];
     input.read_exact(&mut b)?;
     let (rate, size) = info(&b)?;
+    if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
+        ensure!(rate <= 96000, "comparison rates only");
+    }
     let n = size as u64 + 44;
     let Ok((x, y)) = interval(range, n) else {
         return Ok(Response::empty(416)
@@ -121,8 +170,14 @@ pub fn serve(c: &Config, source: &str, range: &str, head: bool) -> Result<Respon
     let stream: Box<dyn Read + Send> = if head {
         Box::new(std::io::empty())
     } else {
-        let mut bytes =
-            Cursor::new(header(rate, size)).chain(pipeline(Cursor::new(b).chain(input), rate)?);
+        let previous = c.queue.lock().unwrap().start(id, rate);
+        let mut bytes = Cursor::new(header(rate, size)).chain(pipeline(
+            c,
+            id,
+            previous,
+            Cursor::new(b).chain(input),
+            rate,
+        )?);
         ensure!(
             std::io::copy(&mut bytes.by_ref().take(x), &mut std::io::sink())? == x,
             "short seek"

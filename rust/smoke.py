@@ -27,6 +27,8 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply(b"""<root><device><UDN>fixture</UDN>
             <friendlyName/><modelName/><manufacturer/></device><URLBase/></root>""")
         assert self.path == "/minimserver/test.flac"
+        if not hasattr(self.server, "flac"):
+            return self.send_error(404)
         try:
             self.reply(self.server.flac)
         except (ConnectionResetError, BrokenPipeError):

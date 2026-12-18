@@ -1,6 +1,7 @@
 mod audio;
 mod control;
 mod discovery;
+mod queue;
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::VecDeque,
@@ -21,6 +22,8 @@ struct Config {
     uuid: String,
     description: String,
     client: ureq::Agent,
+    queue: Arc<Mutex<queue::Queue>>,
+    prefetch: Arc<std::sync::atomic::AtomicBool>,
     map: Mutex<VecDeque<(String, String)>>,
 }
 impl Config {
@@ -73,6 +76,7 @@ fn handle(c: &Config, r: &mut Request) -> Result<ResponseBox> {
             .context("unknown")?;
         return audio::serve(
             c,
+            &link,
             &source,
             field(r, "Range").unwrap_or(""),
             r.method().as_str() == "HEAD",
@@ -115,7 +119,10 @@ fn main() -> Result<()> {
     );
     for (k, v) in [
         ("UDN", format!("uuid:{uuid}")),
-        ("friendlyName", "DSPBridge Rust".into()),
+        (
+            "friendlyName",
+            env::var("BRIDGE_NAME").unwrap_or_else(|_| "DSPBridge Rust".into()),
+        ),
         ("modelName", "DSPBridge Rust".into()),
         ("manufacturer", "DSPBridge".into()),
     ] {
@@ -134,6 +141,8 @@ fn main() -> Result<()> {
         uuid,
         description: String::from_utf8(bytes)?,
         client,
+        queue: Default::default(),
+        prefetch: Default::default(),
         map: Mutex::default(),
     });
     let server = Arc::new(Server::http(addr).map_err(|_| anyhow::anyhow!("listen"))?);
@@ -162,6 +171,8 @@ fn config_test() -> Config {
         uuid: String::new(),
         description: String::new(),
         client: agent(),
+        queue: Default::default(),
+        prefetch: Default::default(),
         map: Mutex::default(),
     }
 }
