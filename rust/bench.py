@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 import resource
 import shutil
+from statistics import median
 import subprocess as sp
 import tempfile
 import threading
@@ -81,49 +82,68 @@ def wait_ready(base, child):
     raise TimeoutError('bridge startup')
 
 
-def bridge(server, binary, profile, n, cwd):
+def bridge(server, binary, profile, n, cwd, tracks=1, engine=None):
     base = 'http://127.0.0.1:19013'
     source = 'http://127.0.0.1:19014/minimserver/test.flac'
     env = dict(os.environ, SOURCE_PORT='19014', LISTEN=base[7:], PROFILE=profile,
                RENDERER='127.0.0.1:19014', RENDERER_UDN='fixture',
                BRIDGE_UUID=str(uuid.uuid4()), FRAME_SIGNAL='1', BYPASS='0')
+    if engine:
+        env['DSP_ENGINE'] = engine
+    starts, elapsed, worker_ids = [], [], set()
+    expected = None
     done, peak = threading.Event(), [0, 0, 0]
     with sp.Popen([binary], env=env, cwd=cwd) as p:
         try:
             wait_ready(base, p)
             body = f'<Envelope><Body><SetAVTransportURI><CurrentURI>{source}</CurrentURI></SetAVTransportURI></Body></Envelope>'
             req = http.Request(base+'/AVTransport/control', body.encode(), {'User-Agent':'JPLAY/fixture'})
-            with http.urlopen(req, timeout=5):
-                pass
-            link = server.last.findtext('.//CurrentURI')
-            if not link.startswith(base + '/audio/'):
-                raise ValueError('unmapped media')
             thread = threading.Thread(target=observe, args=(p.pid, done, peak))
             thread.start()
             try:
-                start = CLOCK()
-                with http.urlopen(link, timeout=30) as r:
-                    head = r.read(44)
-                    data = r.read(4096)
-                    first = CLOCK()
-                    data += r.read()
-                end = CLOCK()
-                if head[:4] != b'RIFF' or len(data) != n*6:
-                    raise ValueError('short render')
+                for _ in range(tracks):
+                    with http.urlopen(req, timeout=5):
+                        pass
+                    link = server.last.findtext('.//CurrentURI')
+                    if not link.startswith(base + '/audio/'):
+                        raise ValueError('unmapped media')
+                    start = CLOCK()
+                    with http.urlopen(link, timeout=30) as r:
+                        head = r.read(44)
+                        data = r.read(4096)
+                        first = CLOCK()
+                        data += r.read()
+                    end = CLOCK()
+                    if head[:4] != b'RIFF' or len(data) != n*6:
+                        raise ValueError('short render')
+                    root = Path('/proc', str(p.pid))
+                    for _ in range(100):
+                        if not any(f.read_text().strip() for f in root.glob('task/*/children')):
+                            break
+                        time.sleep(.01)
+                    else:
+                        raise TimeoutError('worker not reaped')
+                    starts.append((first-start)*1000)
+                    elapsed.append((end-start)*1000)
+                    rendered = digest(data)
+                    if expected is not None and expected != rendered:
+                        raise ValueError('PCM changed after fresh selection')
+                    expected = rendered
+                    for path in root.glob('task/*/comm'):
+                        try:
+                            if path.read_text().strip() == 'flac-dsp':
+                                worker_ids.add(path.parent.name)
+                        except OSError:
+                            pass
             finally:
                 done.set()
                 thread.join()
-            root = Path('/proc', str(p.pid))
-            for _ in range(100):
-                if not any(f.read_text().strip() for f in root.glob('task/*/children')):
-                    break
-                time.sleep(.01)
-            else:
-                raise TimeoutError('worker not reaped')
             io = dict(l.split(': ') for l in (root/'io').read_text().splitlines())
         finally:
             p.terminate()
-    return dict(pcm=digest(data), first_ms=(first-start)*1000, wall_ms=(end-start)*1000,
+    return dict(pcm=expected, first_ms=starts[0], wall_ms=sum(elapsed),
+                warm_ms=median(starts[1:] or starts), tracks=tracks,
+                retained_workers=len(worker_ids), engine=env.get('DSP_ENGINE','external'),
                 processes=peak[0], threads=peak[1], pss_kib=peak[2],
                 rw_calls=int(io['syscr']) + int(io['syscw']))
 
@@ -167,6 +187,10 @@ def measure(fn):
 def run(args):
     binaries = {label: str(Path(path).resolve(strict=True))
                 for label, path in (a.split('=', 1) for a in args.binary)}
+    tracks = getattr(args, 'tracks', 1)
+    engines = dict(k.split('=',1) for k in getattr(args, 'engine', []))
+    if tracks < 1 or (tracks > 1 and args.encoder) or not engines.keys() <= binaries.keys():
+        raise ValueError('Invalid tracks, engine labels or multi-track reference')
     hashes = {k: digest(Path(v).read_bytes()) for k,v in binaries.items()}
     with ThreadingHTTPServer(('127.0.0.1', 19014), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -194,11 +218,11 @@ def run(args):
                                 if label == 'reference':
                                     row = measure(lambda: original(args.encoder, rate, n, server.flac))
                                 else:
-                                    row = measure(lambda: bridge(server, binaries[label], profile, n, cwd))
+                                    row = measure(lambda: bridge(server, binaries[label], profile, n, cwd, tracks, engines.get(label)))
                                     expected = expected or row['pcm']
                                     if row['pcm'] != expected:
                                         raise ValueError(f'PCM mismatch {rate}/{bits} {mode} {label}')
-                                row.update(rate=rate, bits=bits, frames=n, profile=mode,
+                                row.update(rate=rate, bits=bits, frames=n*tracks, profile=mode,
                                            source=source, run=turn, label=label,
                                            binary=hashes.get(label), config=digest(name.read_bytes()))
                                 print(json.dumps(row), flush=True)
@@ -209,6 +233,8 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', action='append', required=True, help='label=executable')
+    parser.add_argument('--tracks', type=int, default=1, help='fresh selections per process')
+    parser.add_argument('--engine', action='append', default=[], help='label=DSP_ENGINE')
     parser.add_argument('--encoder', help='optional original wav24 encoder path')
     parser.add_argument('--seconds', type=int, default=30)
     parser.add_argument('--repeats', type=int, default=5)

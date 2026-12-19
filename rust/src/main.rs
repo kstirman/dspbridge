@@ -149,7 +149,13 @@ fn main() -> Result<()> {
     if !addr.ip().is_loopback() {
         discovery::start(c.clone())?
     }
-    for _ in 0..8 {
+    let workers = match env::var("DSP_ENGINE").as_deref().unwrap_or("external") {
+        "external" => 8,
+        #[cfg(feature = "embedded")]
+        "embedded" | "oneshot" | "compact" => 4,
+        _ => anyhow::bail!("unsupported DSP engine or missing embedded feature"),
+    };
+    for _ in 0..workers {
         let (c, s) = (c.clone(), server.clone());
         thread::spawn(move || {
             for mut r in s.incoming_requests() {

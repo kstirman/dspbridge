@@ -34,3 +34,11 @@ class Comparisons(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.summarize()
                 self.rows[-1][field]=original
+
+    def test_mixed_engines_or_batch_lengths(self):
+        for field, changed in (('tracks', 3), ('engine', 'embedded')):
+            with self.subTest(field=field):
+                self.rows[-1][field] = changed
+                with self.assertRaises(ValueError):
+                    self.summarize()
+                self.rows[-1].pop(field)

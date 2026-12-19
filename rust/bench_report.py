@@ -15,10 +15,11 @@ def report(lines, repeats):
         key = row['rate'], row['bits'], row['profile']
         label = row['label']
         if label != 'reference':
-            value = row['source'], row['frames'], row['pcm'], row['config']
+            value = row.get('tracks',1), row['source'], row['frames'], row['pcm'], row['config']
             if identity.setdefault(key, value) != value:
                 raise ValueError(f'Changed fixture, output or configuration for {key}')
-            if binaries.setdefault(label, row['binary']) != row['binary']:
+            build = row['binary'], row.get('engine','external')
+            if binaries.setdefault(label, build) != build:
                 raise ValueError('Changed binary')
         runs = groups.setdefault((*key, label), {})
         if row['run'] in runs:
@@ -34,7 +35,7 @@ def report(lines, repeats):
             raise ValueError(f'Incomplete runs for {key}')
         rows = [runs[i] for i in range(1,repeats+1)]
         result = {}
-        for metric in ('cpu_ms','stime','first_ms','wall_ms','pss_kib','threads',
+        for metric in ('cpu_ms','stime','first_ms','warm_ms','retained_workers','wall_ms','pss_kib','threads',
                        'processes','rw_calls','minflt','majflt','nvcsw','nivcsw'):
             if metric in rows[0]:
                 result[metric] = round(median(r[metric] for r in rows), 4)

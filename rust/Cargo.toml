@@ -17,3 +17,13 @@ anyhow = "1"
 
 [profile.release]
 strip = true
+
+[features]
+embedded = ["dep:camillalib"]
+
+[dependencies.camillalib]
+package = "camilladsp"
+git = "https://github.com/HEnquist/camilladsp.git"
+rev = "aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85"
+default-features = false
+optional = true

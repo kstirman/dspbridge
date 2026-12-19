@@ -68,3 +68,32 @@ The driver starts a fresh bridge process per trial with loopback source and targ
 Synthetic profiles exercise flat gain, three biquads and stereo FIR at 44.1 and 96 kHz. The 192 kHz case uses unity. For real profiles use a private scratch copy of the same filenames and raw coefficients. EQ uses the flat launch mode with a private EQ configuration. Keep relative coefficient paths in the FIR directory. Review the scratch directory and remove it after saving the reports.
 
 The driver rejects different PCM hashes between builds. The report checks matching inputs, YAML, binary consistency and repetition counts. CPU includes process startup through reaped descendants. First-block and wall times cover the HTTP GET through 4096 PCM bytes and the full response respectively. PSS, threads and processes are sampled about every 12 ms. Read/write calls come from Linux process I/O after worker exit. Short peaks can be missed. Exclude the fixture server and client. This measures burst processing with a fresh process per track. It cannot establish real-time latency, whole-host power or audible continuity.
+
+## Optional embedded CamillaDSP trial
+
+The default build still uses the external executable. The optional build links [CamillaDSP 2.0.1](https://github.com/HEnquist/camilladsp/tree/aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85) as camillalib with its default features disabled. Review the [upstream GPLv3 license](https://github.com/HEnquist/camilladsp/blob/aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85/LICENSE.txt) before distributing a linked executable. The bridge sources remain MIT. Cargo needs access to the pinned Git revision. The Linux build also needs pkg-config and ALSA development files.
+
+Build with `cargo build --locked --release --features embedded`. Select one mode with DSP_ENGINE when starting that binary.
+
+| Mode | HTTP workers | Processing |
+|---|---:|---|
+| external (default) | 8 | CamillaDSP child per stream |
+| compact | 4 | Same external child, fewer HTTP workers |
+| oneshot | 4 | New in-process pipeline and worker per stream |
+| embedded | 4 | One retained worker with a reusable pipeline |
+
+The embedded modes run the upstream processing pipeline and PCM conversions in memory. They do not open an audio device or provide CamillaDSP's control server. Use only the generated stereo profiles with 8,192-frame chunks and one 65,536-tap raw filter per FIR channel. Keep the YAML and coefficients fixed for the process lifetime. Restart after any profile change. The retained worker discards the cached engine on rate changes and rebuilds biquads for each selection. A full input history replaces old FIR state on reuse. Only a completed same-rate predecessor can prime a queued track. Overlapping streams can use temporary workers and may have no predecessor history. A two-block channel bounds output buffering per stream. The in-process design trades child-process isolation for fewer copies and launches.
+
+For a persistent benchmark, follow the previous scratch-directory instructions with BEFORE pointing to the native decoder release at d24a80b. Build the candidate with the feature enabled and use the following commands from the prepared scratch directory. Keep CAMILLA set for reference renders. Each trial repeats a fresh selection four times in one process and checks identical samples after every reset. The first selection is included in CPU time. Warm latency is the median of subsequent GETs to the first 4 KiB of PCM. The retained worker count tracks distinct named worker threads visible after requests on Linux. Loopback omits discovery and can use fewer threads than a live renderer.
+
+```sh
+candidate="$src/target/release/dspbridge-rust"
+python3 "$src/bench.py" --seconds 6 --tracks 4 \
+  --binary "baseline=$BEFORE" \
+  --binary "compact=$candidate" --engine compact=compact \
+  --binary "oneshot=$candidate" --engine oneshot=oneshot \
+  --binary "embedded=$candidate" --engine embedded=embedded > batch.jsonl
+python3 "$src/bench_report.py" < batch.jsonl
+```
+
+For the queue regression, run `python3 persistent_test.py` in the Rust build directory with generated comparison profiles and CAMILLA set for the independent continuous render. It tests 100 sequential transitions, fresh selection, rate changes and overlapping requests on loopback. Keep the normal six-rate smoke and boundary tests in the release checks. Set DSP_ENGINE=embedded for the candidate. Restart without DSP_ENGINE to revert to the external path.

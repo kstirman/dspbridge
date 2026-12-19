@@ -56,6 +56,9 @@ fn interval(r: &str, n: u64) -> Result<(u64, u64)> {
     ensure!(x <= y, "range");
     Ok((x, y))
 }
+#[cfg(feature = "embedded")]
+mod embedded;
+
 struct Pipe(Child);
 impl Drop for Pipe {
     fn drop(&mut self) {
@@ -140,7 +143,7 @@ fn pipeline(
     input: impl Read + Send + 'static,
     rate: u32,
     frames: u32,
-) -> Result<Pipe> {
+) -> Result<Box<dyn Read + Send>> {
     let profile = env::var("PROFILE").unwrap_or_else(|_| "unity".into());
     ensure!(
         matches!(profile.as_str(), "unity" | "flat" | "fir"),
@@ -148,6 +151,23 @@ fn pipeline(
     );
     let conf = format!("{profile}-{rate}.yml");
     ensure!(fs::metadata(&conf)?.is_file(), "missing profile");
+    #[cfg(feature = "embedded")]
+    if let Ok(engine) = env::var("DSP_ENGINE") {
+        if engine == "embedded" || engine == "oneshot" {
+            return embedded::render(
+                embedded::Job {
+                    input: Box::new(input),
+                    profile,
+                    rate,
+                    frames,
+                    previous,
+                    history: c.queue.clone(),
+                    key: id.to_owned(),
+                },
+                engine == "embedded",
+            );
+        }
+    }
     let mut p = Pipe(
         Command::new(env::var("CAMILLA")?)
             .arg(conf)
@@ -189,7 +209,7 @@ fn pipeline(
             "history"
         );
     }
-    Ok(p)
+    Ok(Box::new(p))
 }
 
 #[test]
