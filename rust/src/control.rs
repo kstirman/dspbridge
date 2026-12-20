@@ -61,7 +61,7 @@ fn transform(e: &mut Element, from: &str, to: &str, forward: bool) -> Result<()>
 pub struct Mapping {
     pub link: String,
     pub source: String,
-    owner: Ipv4Addr,
+    pub(crate) owner: Ipv4Addr,
     issued: std::time::Instant,
 }
 // Optional coarse display hints. Never include a controller address or source identifier.
@@ -79,15 +79,23 @@ fn marker(profile: &str, agent: &str, provider: bool) -> &'static str {
 }
 #[cfg(test)]
 fn outgoing(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
-    tagged(c, body, peer, "", "")
+    tagged(c, body, peer, "", "", |_| Ok(()))
 }
-fn tagged(c: &Config, body: &str, peer: Ipv4Addr, profile: &str, agent: &str) -> Result<String> {
+fn tagged(
+    c: &Config,
+    body: &str,
+    peer: Ipv4Addr,
+    profile: &str,
+    agent: &str,
+    observe: impl FnOnce(&Element) -> Result<()>,
+) -> Result<String> {
     ensure!(!body.contains("<!DOCTYPE"), "DTD");
     let mut doc = Element::parse(body.as_bytes())?;
     let action = doc
         .get_child("Body")
         .and_then(|b| b.children.iter().find_map(XMLNode::as_element))
         .context("soap")?;
+    observe(action)?;
     let next = action.get_child("NextURI").is_some();
     if next
         && action
@@ -169,7 +177,7 @@ fn incoming(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
     }
     xml(&doc)
 }
-pub fn relay(c: &Config, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox> {
+pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox> {
     let path = r.url().to_owned();
     let (name, end) = path
         .strip_prefix('/')
@@ -224,16 +232,37 @@ pub fn relay(c: &Config, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox>
         } else {
             String::new()
         };
-        q.send_bytes(
-            tagged(
-                c,
-                &body,
-                peer,
-                &profile,
-                field(r, "User-Agent").unwrap_or(""),
-            )?
-            .as_bytes(),
-        )
+        let tagged_body = tagged(
+            c,
+            &body,
+            peer,
+            &profile,
+            field(r, "User-Agent").unwrap_or(""),
+            |action| {
+                if name == "AVTransport"
+                    && matches!(action.name.as_str(), "Stop" | "SetAVTransportURI" | "Seek")
+                    && env::var("PREPARE_SEEK").as_deref() == Ok("1")
+                    && env::var("DSP_ENGINE").as_deref() == Ok("embedded")
+                    && env::var("BYPASS").as_deref() != Ok("1")
+                {
+                    if action.name == "Seek"
+                        && action
+                            .get_child("Unit")
+                            .and_then(Element::get_text)
+                            .as_deref()
+                            == Some("REL_TIME")
+                    {
+                        if let Some(target) = action.get_child("Target").and_then(Element::get_text)
+                        {
+                            return audio::seek::prepare(c, &target, peer);
+                        }
+                    }
+                    c.seek.lock().unwrap().invalidate();
+                }
+                Ok(())
+            },
+        )?;
+        q.send_bytes(tagged_body.as_bytes())
     } else {
         q.call()
     };
@@ -340,7 +369,7 @@ fn optional_display_hint_is_scoped_to_submission() {
         ("fir", "Unknown", ""),
         ("", "JPLAY/1", ""),
     ] {
-        let out = tagged(&c, set, a, profile, agent).unwrap();
+        let out = tagged(&c, set, a, profile, agent, |_| Ok(())).unwrap();
         let rest = out
             .split("/audio/")
             .nth(1)

@@ -16,6 +16,7 @@ use tiny_http::{Header, Request, Response, ResponseBox, Server, StatusCode};
 use url::Url;
 const SERVICES: [&str; 3] = ["AVTransport", "RenderingControl", "ConnectionManager"];
 struct Config {
+    seek: Mutex<audio::seek::State>,
     source_port: u16,
     addr: SocketAddrV4,
     target: SocketAddrV4,
@@ -51,7 +52,7 @@ fn field<'a>(r: &'a Request, k: &str) -> Option<&'a str> {
 fn h(k: &str, v: &str) -> Header {
     Header::from_bytes(k, v).unwrap()
 }
-fn handle(c: &Config, r: &mut Request) -> Result<ResponseBox> {
+fn handle(c: &Arc<Config>, r: &mut Request) -> Result<ResponseBox> {
     let peer = match r.remote_addr() {
         Some(std::net::SocketAddr::V4(v)) => *v.ip(),
         _ => anyhow::bail!("peer"),
@@ -141,6 +142,7 @@ fn main() -> Result<()> {
         uuid,
         description: String::from_utf8(bytes)?,
         client,
+        seek: Mutex::default(),
         queue: Default::default(),
         prefetch: Default::default(),
         map: Mutex::default(),
@@ -177,6 +179,7 @@ fn config_test() -> Config {
         uuid: String::new(),
         description: String::new(),
         client: agent(),
+        seek: Mutex::default(),
         queue: Default::default(),
         prefetch: Default::default(),
         map: Mutex::default(),

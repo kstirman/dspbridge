@@ -7,3 +7,9 @@ The opt-in Rust renderer now uses Symphonia for streaming stereo FLAC. It remove
 ## Optional in-process CamillaDSP
 
 A feature-gated camillalib build can retain a processing worker across tracks and use four HTTP workers. External CamillaDSP with eight HTTP workers remains the default. The [multi-track benchmark](rust/README.md#optional-embedded-camilladsp-trial) separates worker count, in-process DSP and reuse. It records CPU including startup, peak sampled PSS and threads, and first versus subsequent GET latency. Holding filter state between requests increases idle residence and requires a restart for profile changes. The separate queue test checks sequential PCM and restart isolation. Results from loopback do not establish live transport timing or electrical savings.
+
+## Prepared seeks and reusable audio blocks
+
+The optional embedded worker reuses sample buffers and skips FIR work outside the impulse history during prepared seeks. Set `PREPARE_SEEK=1` with `DSP_ENGINE=embedded` to prepare a matching WAV range before forwarding an integer-second seek. The default remains off. Preparation can hold a control command for up to 1.8 seconds and a fallback may fetch the source again. The bridge still decodes the FLAC from the start and keeps the source sample rate.
+
+In a Linux loopback comparison against `32b6432`, five measured runs after warmup used synthetic 30-second stereo 24-bit FLAC and a 65,536-tap FIR per channel. Median bridge CPU time fell from 162.77 to 120.98 ms at 44.1 kHz and from 349.51 to 244.02 ms at 96 kHz. Packed PCM matched. These measurements cover the bridge process and exclude renderer power and listening quality. See [seek tests and limits](rust/README.md#embedded-audio-blocks-and-prepared-seeks).

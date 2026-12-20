@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+rawsample = {version="0.2", optional=true}
 symphonia-core = "0.5.5"
 symphonia-bundle-flac = "0.5.5"
 tiny_http = "0.12"
@@ -19,7 +20,7 @@ anyhow = "1"
 strip = true
 
 [features]
-embedded = ["dep:camillalib"]
+embedded = ["dep:camillalib","dep:rawsample"]
 
 [dependencies.camillalib]
 package = "camilladsp"

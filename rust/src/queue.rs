@@ -12,6 +12,12 @@ pub struct Queue {
     history: VecDeque<(String, u32, Arc<Vec<u8>>)>,
 }
 impl Queue {
+    pub fn seek_source(&self) -> (String, bool) {
+        (
+            self.current.clone(),
+            !self.next.is_empty() && self.next == self.current,
+        )
+    }
     pub fn select(&mut self, id: &str, next: bool) {
         if !next {
             self.current = id.to_owned();
@@ -30,6 +36,12 @@ impl Queue {
             return None;
         }
         self.current = id.to_owned();
+        self.prior(id, rate)
+    }
+    pub fn prior(&self, id: &str, rate: u32) -> Option<Arc<Vec<u8>>> {
+        if id != self.next {
+            return None;
+        }
         self.history
             .iter()
             .rev()

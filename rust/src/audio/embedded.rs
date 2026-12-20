@@ -1,16 +1,17 @@
 //! Optional in-process CamillaDSP for the generated stereo profiles.
 use super::*;
 use camillalib::{
+    audiodevice::AudioChunk,
     config::{
         self, CaptureDevice, ConvParameters, FileFormat, Filter, PlaybackDevice, SampleFormat,
     },
-    conversions::{buffer_to_chunk_rawbytes, chunk_to_buffer_rawbytes},
+    conversions::buffer_to_chunk_rawbytes,
     filters::Pipeline,
     ProcessingParameters,
 };
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 
-const CHUNK: usize = 8192;
+const CHUNK: usize = BLOCK_FRAMES;
 const INPUT: usize = CHUNK * 16;
 const OUTPUT: usize = CHUNK * 6;
 
@@ -19,6 +20,7 @@ pub(super) struct Job {
     pub profile: String,
     pub rate: u32,
     pub frames: u32,
+    pub discard: usize,
     pub previous: Option<Arc<Vec<u8>>>,
     pub history: Arc<Mutex<queue::Queue>>,
     pub key: String,
@@ -106,7 +108,24 @@ impl Engine {
     }
 }
 
-type Output = SyncSender<Vec<u8>>;
+struct Output {
+    blocks: SyncSender<Vec<u8>>,
+    recycled: Receiver<Vec<u8>>,
+}
+
+// Same sample conversion as CamillaDSP, without a scratch vector per frame
+// or encoding padding beyond the end of the track.
+fn pack(audio: &AudioChunk, dst: &mut [u8]) {
+    use rawsample::Sample;
+    let [left, right] = audio.waveforms.as_slice() else {
+        unreachable!()
+    };
+    for ((pair, l), r) in dst.chunks_exact_mut(6).zip(left).zip(right) {
+        pair[..3].copy_from_slice(&l.to_s24_3_le().0);
+        pair[3..].copy_from_slice(&r.to_s24_3_le().0);
+    }
+}
+
 type Request = (Job, Output);
 
 fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
@@ -114,6 +133,7 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
         profile,
         rate,
         frames,
+        mut discard,
         input,
         previous,
         history,
@@ -141,36 +161,93 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
         }
         tail = Some(ring);
     }
-    let mut pos = 0;
-    let mut buffer = vec![0; INPUT];
+    let mut planes = vec![vec![0.0; CHUNK]; 2];
     let mut filled = 0;
-    let mut remaining = frames as usize * 16;
-    decode(input, rate, frames, |mut pcm| {
-        if let Some(ring) = tail.as_mut() {
-            remember(ring, &mut pos, pcm);
-        }
-        while !pcm.is_empty() {
-            let n = pcm.len().min(INPUT - filled);
-            buffer[filled..filled + n].copy_from_slice(&pcm[..n]);
+    let mut remaining = frames as usize;
+    // Only the final impulse length can affect a successor. Short tracks
+    // keep the missing prefix from the preceding input history.
+    if let Some(ring) = tail.as_mut() {
+        let keep = HISTORY.saturating_sub(remaining * 16);
+        ring.copy_within(HISTORY - keep.., 0);
+    }
+    decode_planes(input, rate, frames, |left, right| {
+        let mut offset = 0;
+        while offset < left.len() {
+            let n = (left.len() - offset).min(CHUNK - filled);
+            for (plane, src) in planes.iter_mut().zip([left, right]) {
+                for (dst, &sample) in plane[filled..filled + n]
+                    .iter_mut()
+                    .zip(&src[offset..offset + n])
+                {
+                    *dst = normalized(sample);
+                }
+            }
             filled += n;
-            pcm = &pcm[n..];
+            offset += n;
             remaining -= n;
-            if filled == INPUT || remaining == 0 {
-                buffer[filled..].fill(0);
-                let audio = engine.chunk(&buffer, filled);
-                let mut bytes = vec![0; OUTPUT];
-                let (valid, _) =
-                    chunk_to_buffer_rawbytes(&audio, &mut bytes, &SampleFormat::S24LE3);
-                bytes.truncate(valid);
-                if remaining == 0 {
-                    if let Some(mut ring) = tail.take() {
-                        ring.rotate_left(pos);
-                        history.lock().unwrap().save(key.clone(), rate, ring);
+            if filled < CHUNK && remaining != 0 {
+                continue;
+            }
+            // Keep the last impulse length aligned to the original FFT
+            // blocks. IIR state, unlike FIR, needs every preceding block.
+            if profile == "fir" && discard >= CHUNK + HISTORY / 16 {
+                discard -= CHUNK;
+                filled = 0;
+                continue;
+            }
+            if let Some(ring) = tail.as_mut() {
+                let count = filled.min((HISTORY / 16).saturating_sub(remaining));
+                if count > 0 {
+                    let start = HISTORY - (remaining + count) * 16;
+                    for (frame, i) in ring[start..]
+                        .chunks_exact_mut(16)
+                        .zip(filled - count..filled)
+                    {
+                        frame[..8].copy_from_slice(&planes[0][i].to_le_bytes());
+                        frame[8..].copy_from_slice(&planes[1][i].to_le_bytes());
                     }
                 }
-                out.send(bytes).map_err(|_| anyhow::anyhow!("cancelled"))?;
-                filled = 0;
             }
+            for plane in &mut planes {
+                plane[filled..].fill(0.0);
+            }
+            // The supported fixed mixer and filters read the waveforms, not
+            // input peak metadata. Reuse their output as the next input.
+            let audio = engine.dsp.process_chunk(AudioChunk {
+                frames: CHUNK,
+                channels: 2,
+                minval: 0.0,
+                maxval: 0.0,
+                timestamp: std::time::Instant::now(),
+                valid_frames: filled,
+                waveforms: std::mem::take(&mut planes),
+            });
+            ensure!(
+                audio.waveforms.len() == 2 && audio.waveforms.iter().all(|p| p.len() == CHUNK),
+                "unexpected DSP layout"
+            );
+            if discard >= CHUNK {
+                planes = audio.waveforms;
+                discard -= CHUNK;
+                filled = 0;
+                continue;
+            }
+            let mut bytes = out
+                .recycled
+                .try_recv()
+                .unwrap_or_else(|_| Vec::with_capacity(OUTPUT));
+            bytes.resize(filled * 6, 0);
+            pack(&audio, &mut bytes);
+            planes = audio.waveforms;
+            if remaining == 0 {
+                if let Some(ring) = tail.take() {
+                    history.lock().unwrap().save(key.clone(), rate, ring);
+                }
+            }
+            out.blocks
+                .send(bytes)
+                .map_err(|_| anyhow::anyhow!("cancelled"))?;
+            filled = 0;
         }
         Ok(())
     })?;
@@ -217,6 +294,7 @@ fn dispatch(request: Request, persistent: bool) -> Result<()> {
 struct Audio {
     blocks: Receiver<Vec<u8>>,
     current: Cursor<Vec<u8>>,
+    recycle: SyncSender<Vec<u8>>,
 }
 impl Read for Audio {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -224,6 +302,8 @@ impl Read for Audio {
             return Ok(0);
         }
         if self.current.position() == self.current.get_ref().len() as u64 {
+            let spent = std::mem::take(self.current.get_mut());
+            let _ = self.recycle.try_send(spent);
             self.current = Cursor::new(
                 self.blocks
                     .recv()
@@ -235,7 +315,21 @@ impl Read for Audio {
 }
 pub(super) fn render(job: Job, persistent: bool) -> Result<Box<dyn Read + Send>> {
     let (tx, blocks) = sync_channel(2);
-    dispatch((job, tx), persistent)?;
+    let (recycle, recycled) = sync_channel(4);
+    dispatch(
+        (
+            job,
+            Output {
+                blocks: tx,
+                recycled,
+            },
+        ),
+        persistent,
+    )?;
     let current = Cursor::new(blocks.recv().context("DSP startup failed")?);
-    Ok(Box::new(Audio { blocks, current }))
+    Ok(Box::new(Audio {
+        blocks,
+        current,
+        recycle,
+    }))
 }

@@ -8,7 +8,7 @@ Use a trusted isolated IPv4 /24. The controller interface accepts unauthenticate
 
 The target must expose /description.xml with URLBase and the AVTransport, RenderingControl and ConnectionManager service paths used in src/control.rs. Startup checks its UDN. The new renderer advertises its own UUID and uses a bounded in-memory map of 64 stream URLs. It does not store a playlist or restore a queue after restart.
 
-Processing accepts local MinimServer HTTP FLAC under /minimserver/ on the same IPv4 address, port 9790. SOURCE_PORT can override the port. Use stereo 16- or 24-bit sources with valid STREAMINFO lengths and the six rates in profiles.py. Symphonia decodes FLAC blocks in Rust and interleaves them as little-endian float64 for CamillaDSP. The decoder requires consecutive sample timestamps and a known total frame count. Decoding failures can truncate the HTTP response. There is no FFmpeg fallback. CamillaDSP runs at unity gain and emits packed 24-bit samples. Rust frames the WAV to the original sample count. Seek requests reprocess from the start, which can be slow. Unsupported inputs can fail at selection or fetch. DSD and automatic fallback are unsupported.
+Processing accepts local MinimServer HTTP FLAC under /minimserver/ on the same IPv4 address, port 9790. SOURCE_PORT can override the port. Use stereo 16- or 24-bit sources with valid STREAMINFO lengths and the six rates in profiles.py. Symphonia decodes FLAC blocks in Rust. The external path interleaves them as little-endian float64 for CamillaDSP. The decoder requires consecutive sample timestamps and a known total frame count. Decoding failures can truncate the HTTP response. There is no FFmpeg fallback. CamillaDSP runs at unity gain and emits packed 24-bit samples. Rust frames the WAV to the original sample count. Seek requests reprocess from the start, which can be slow. Unsupported inputs can fail at selection or fetch. DSD and automatic fallback are unsupported.
 
 ## Build and verify
 
@@ -97,3 +97,16 @@ python3 "$src/bench_report.py" < batch.jsonl
 ```
 
 For the queue regression, run `python3 persistent_test.py` in the Rust build directory with generated comparison profiles and CAMILLA set for the independent continuous render. It tests 100 sequential transitions, fresh selection, rate changes and overlapping requests on loopback. Keep the normal six-rate smoke and boundary tests in the release checks. Set DSP_ENGINE=embedded for the candidate. Restart without DSP_ENGINE to revert to the external path.
+
+## Embedded audio blocks and prepared seeks
+
+With the embedded feature and `DSP_ENGINE=embedded`, the decoder passes borrowed stereo S32 planes to the worker. The worker normalizes directly into planar f64 blocks and gives the resulting audio to CamillaDSP. It reuses returned waveforms and recycles packed S24LE3 buffers over a bounded return channel. The output uses the same rawsample conversion as CamillaDSP. Only the final 65,536 input frames need the portable interleaved FIR history layout. CamillaDSP mixers, the HTTP reader and transport can still allocate or copy data.
+
+Set `PREPARE_SEEK=1` on the embedded worker to try preparing an integer-second UPnP REL_TIME seek while the renderer can still play its previous buffer. Leave it unset to restore immediate command forwarding. This is an opt-in tradeoff for renderers that block their audio thread during a WAV range request.
+
+- One speculative stream per bridge can prepare at a time. Only the submitting controller can trigger preparation for its mapped URI. During next-track overlap the bridge asks the renderer for the playing URI with a 200 ms timeout.
+- Preparation can delay the command by up to 1.8 seconds of additional waiting. A prepared stream expires after three seconds. The first matching byte range claims it once. A Stop, replacement selection or newer seek invalidates the pending result. An in-flight read may finish before cancellation takes effect.
+- The source is still decoded from its start. Aligned FIR blocks older than the impulse history can skip processing. Biquad state advances through every block. Blocks before the target never need packing. This keeps output aligned to the same FFT boundaries as a full render.
+- Unsupported seek formats, busy or failed preparation, timeouts and unmatched ranges use ordinary forwarding or rendering. Slow sources may need a second fetch and can still underrun. Paused seeks may outlive the prepared stream.
+
+Run `python3 seek_test.py` from the same prepared build directory as the persistent regression. It compares the packed 24-bit output with an independent offline CamillaDSP render for Flat and FIR, using 16- and 24-bit stereo FLAC at 44.1, 48, 88.2 and 96 kHz. It verifies the source sample rate is retained, then checks each seek against the full render, one source fetch per prepared seek, partial last blocks, Stop invalidation and early successor downloads. The test uses a loopback renderer. Verify actual seek timing and renderer underrun counters separately.

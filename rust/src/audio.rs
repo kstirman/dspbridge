@@ -58,6 +58,7 @@ fn interval(r: &str, n: u64) -> Result<(u64, u64)> {
 }
 #[cfg(feature = "embedded")]
 mod embedded;
+pub(crate) mod seek;
 
 struct Pipe(Child);
 impl Drop for Pipe {
@@ -71,6 +72,7 @@ impl Read for Pipe {
         self.0.stdout.as_mut().unwrap().read(b)
     }
 }
+const BLOCK_FRAMES: usize = 8192;
 const HISTORY: usize = 65536 * 16;
 
 // Symphonia requires Sync even for single-owner, non-seekable media.
@@ -81,11 +83,11 @@ impl<R: Read> Read for Source<R> {
     }
 }
 
-fn decode(
+fn decode_planes(
     input: impl Read + Send + 'static,
     rate: u32,
     frames: u32,
-    mut emit: impl FnMut(&[u8]) -> Result<()>,
+    mut emit: impl FnMut(&[i32], &[i32]) -> Result<()>,
 ) -> Result<()> {
     use symphonia_bundle_flac::{FlacDecoder, FlacReader};
     use symphonia_core::{
@@ -99,7 +101,7 @@ fn decode(
     let mut reader = FlacReader::try_new(stream, &Default::default())?;
     let track = reader.default_track().context("missing FLAC track")?;
     let mut decoder = FlacDecoder::try_new(&track.codec_params, &Default::default())?;
-    let mut pcm = Vec::new();
+
     let mut count = 0;
     while count < frames as usize {
         let packet = reader.next_packet()?;
@@ -113,18 +115,34 @@ fn decode(
         );
         let n = block.frames();
         ensure!(n > 0 && n <= frames as usize - count, "FLAC frame count");
-        // S32 is left-justified for both 16- and 24-bit sources.
-        pcm.clear();
-        pcm.reserve(n * 16);
-        for (&l, &r) in block.chan(0).iter().zip(block.chan(1)) {
-            for sample in [l, r] {
-                pcm.extend_from_slice(&(sample as f64 / 2147483648.0).to_le_bytes());
-            }
-        }
-        emit(&pcm)?;
+        emit(block.chan(0), block.chan(1))?;
         count += n;
     }
     Ok(())
+}
+
+// Symphonia S32 is left-justified at both source bit depths.
+fn normalized(sample: i32) -> f64 {
+    sample as f64 / 2147483648.0
+}
+
+// Only the external stdin protocol needs interleaved little-endian f64.
+fn decode(
+    input: impl Read + Send + 'static,
+    rate: u32,
+    frames: u32,
+    mut emit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut pcm = Vec::new();
+    decode_planes(input, rate, frames, |left, right| {
+        pcm.clear();
+        pcm.reserve(left.len() * 16);
+        for (&l, &r) in left.iter().zip(right) {
+            pcm.extend_from_slice(&normalized(l).to_le_bytes());
+            pcm.extend_from_slice(&normalized(r).to_le_bytes());
+        }
+        emit(&pcm)
+    })
 }
 
 fn remember(ring: &mut [u8], pos: &mut usize, data: &[u8]) {
@@ -143,6 +161,7 @@ fn pipeline(
     input: impl Read + Send + 'static,
     rate: u32,
     frames: u32,
+    discard: usize,
 ) -> Result<Box<dyn Read + Send>> {
     let profile = env::var("PROFILE").unwrap_or_else(|_| "unity".into());
     ensure!(
@@ -160,6 +179,7 @@ fn pipeline(
                     profile,
                     rate,
                     frames,
+                    discard,
                     previous,
                     history: c.queue.clone(),
                     key: id.to_owned(),
@@ -168,6 +188,7 @@ fn pipeline(
             );
         }
     }
+    ensure!(discard == 0, "embedded seek required");
     let mut p = Pipe(
         Command::new(env::var("CAMILLA")?)
             .arg(conf)
@@ -227,6 +248,11 @@ fn tail_wraps_and_replaces() {
 }
 pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Result<ResponseBox> {
     ensure!(c.local_flac(source) || queue::qobuz(source), "origin");
+    if !head && !range.is_empty() {
+        if let Some((x, y, n, stream)) = c.seek.lock().unwrap().take(id, range) {
+            return response(range, x, y, n, Box::new(stream.take(y - x + 1)));
+        }
+    }
     let mut input = queue::input(c, id, source, head)?;
     let mut b = [0u8; 42];
     input.read_exact(&mut b)?;
@@ -252,6 +278,7 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
             Cursor::new(b).chain(input),
             rate,
             size / 6,
+            0,
         )?);
         ensure!(
             std::io::copy(&mut bytes.by_ref().take(x), &mut std::io::sink())? == x,
@@ -259,6 +286,16 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
         );
         Box::new(bytes.take(len))
     };
+    response(range, x, y, n, stream)
+}
+fn response(
+    range: &str,
+    x: u64,
+    y: u64,
+    n: u64,
+    stream: Box<dyn Read + Send>,
+) -> Result<ResponseBox> {
+    let len = y - x + 1;
     let mut response = Response::new(
         StatusCode(if range.is_empty() { 200 } else { 206 }),
         vec![
