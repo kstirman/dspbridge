@@ -105,9 +105,12 @@ def run():
             except OSError:
                 time.sleep(.05)
         check_descriptors(server, base)
-        for key in ("Current", "Next"):
+        native = (env.get("UNITY_NATIVE_DEPTH") == "1"
+                  and env.get("PROFILE", "unity") == "unity"
+                  and env.get("DSP_ENGINE") in ("embedded", "oneshot"))
+        for key in ("Current", "Next", "Current"):
             action = "SetAVTransportURI" if key == "Current" else "SetNextAVTransportURI"
-            didl = escape(f"<DIDL><res>{source}</res></DIDL>")
+            didl = escape(f'<DIDL><res bitsPerSample="16">{source}</res></DIDL>')
             body = f"""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
               <s:Body><u:{action} xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
               <{key}URI>{source}</{key}URI><{key}URIMetaData>{didl}</{key}URIMetaData>
@@ -116,8 +119,12 @@ def run():
                 pass
             link = server.last.findtext(".//" + key + "URI")
             assert link.startswith(base + "/audio/")
-            assert link in server.last.findtext(".//" + key + "URIMetaData")
-        for rate, bits in [(44100, 16), (48000, 24), (88200, 16), (96000, 24),
+            metadata = server.last.findtext(".//" + key + "URIMetaData")
+            assert link in metadata
+            depth_hint = ET.fromstring(metadata).find("res").get("bitsPerSample")
+            assert depth_hint == (None if native else "24")
+        for rate, bits in [(44100, 16), (44100, 24), (44100, 16),
+                           (48000, 24), (88200, 16), (96000, 24),
                            (176400, 24), (192000, 24)]:
             data = random.Random(rate).randbytes((rate * 2 + 17) * 2 * (bits // 8))
             cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
@@ -125,19 +132,36 @@ def run():
                 sp.run(cmd + ["-f", f"s{bits}le", "-ar", str(rate), "-ac", "2",
                           "-i", "-", tmp.name], input=data, check=True)
                 server.flac = tmp.read()
-            reference = sp.check_output(cmd + ["-i", "-", "-f", "s24le", "-"],
+            depth = bits if native else 24
+            reference = sp.check_output(cmd + ["-i", "-", "-f", f"s{depth}le", "-"],
                                         input=server.flac)
             with http.urlopen(http.Request(link, method="HEAD"), timeout=5) as r:
                 assert int(r.headers["Content-Length"]) == len(reference) + 44
             started = time.monotonic()
             with http.urlopen(link, timeout=8) as r:
                 wave = r.read()
+                stride = depth // 4
+                assert int.from_bytes(wave[24:28], "little") == rate
+                assert int.from_bytes(wave[28:32], "little") == rate * stride
+                assert int.from_bytes(wave[32:34], "little") == stride
+                assert int.from_bytes(wave[34:36], "little") == depth
+                assert int.from_bytes(wave[40:44], "little") == len(reference)
                 assert wave[:4] == b"RIFF" and wave[44:] == reference
                 if os.environ.get("DELIVERY_MODE") == "burst":
                     # Even the short final block after two seconds must be paced.
                     assert time.monotonic() - started >= 0.95
             with http.urlopen(http.Request(link, headers={"Range": "bytes=-1001"}), timeout=8) as r:
                 assert r.status == 206 and r.read() == wave[-1001:]
+            if native and env.get("PREPARE_SEEK") == "1" and env.get("DSP_ENGINE") == "embedded":
+                action = b"<Envelope><Body><Seek><Unit>REL_TIME</Unit><Target>00:00:01</Target></Seek></Body></Envelope>"
+                with http.urlopen(base + "/AVTransport/control", data=action, timeout=5):
+                    pass
+                # A prepared seek must work even if the origin goes away.
+                del server.flac
+                offset = 44 + rate * stride
+                req = http.Request(link, headers={"Range": f"bytes={offset}-"})
+                with http.urlopen(req, timeout=8) as r:
+                    assert r.status == 206 and r.read() == wave[offset:]
             print(rate, bits, len(reference), "PCM and range passed")
     finally:
         p.terminate()

@@ -174,7 +174,7 @@ Run `python3 seek_test.py` from the same prepared build directory as the persist
 
 Run `make test-unity` with the optimized build prerequisites and FFmpeg. This builds a separate pooled mixer and SIMD candidate in `rust/target/unity`, regenerates its six Unity profiles, then checks synthetic full tracks, HEAD and suffix ranges on loopback. Keep custom profiles elsewhere. To repeat only the delivery tests, run `python3 -B rust/test_unity_delivery.py`.
 
-Use the candidate directory as the working directory with the usual private renderer and listener settings and a unique bridge identity. Set `DSP_ENGINE=embedded PROFILE=unity CHECK_PROFILES=1 BYPASS=0`. This pair uses 16,384-frame blocks. Other builds still use 8,192 by default. Unity preserves native rates and packs stereo samples as 24-bit WAV. **There is no gain reduction or room correction.** Check level locally before listening.
+Use the candidate directory as the working directory with the usual private renderer and listener settings and a unique bridge identity. Set `DSP_ENGINE=embedded PROFILE=unity CHECK_PROFILES=1 BYPASS=0`. This pair uses 16,384-frame blocks. Other builds still use 8,192 by default. Unity preserves native rates and defaults to 24-bit WAV. **There is no gain reduction or room correction.** Check level locally before listening.
 
 Compare the same source and same binary with one setting changed at a time.
 
@@ -183,3 +183,11 @@ Compare the same source and same binary with one setting changed at a time.
 - `burst` adds a two-second initial byte allowance followed by one second per second on ordinary renders. It counts WAV bytes including the header. Each range restarts the budget. Already prepared seeks skip pacing. A slow consumer may catch up after a stall. This is an experimental sender clock with no renderer feedback or guarantee about packet timing.
 
 Keep the direct renderer available. Compare renderer CPU over full tracks and steady windows separately, incoming traffic, interrupts, outgoing traffic, and errors. Compressed silence can greatly understate the cost of receiving FLAC. Treat synthetic results as transport checks. Stop the trial and return to the previous binary, profiles and environment to roll back.
+
+## Preserving Unity bit depth
+
+Set `UNITY_NATIVE_DEPTH=1` with the generated Unity profiles and `DSP_ENGINE=embedded` or `oneshot`. Revert by unsetting it. A 16-bit stereo FLAC then produces 16-bit WAV with four bytes per frame. This removes one third of the PCM payload compared with expanding to 24 bits. A 24-bit source keeps all six bytes per frame. Other profiles and external processing keep their existing 24-bit output.
+
+The FLAC stream header determines depth for each request. The bridge omits the depth hint during queue submission because it has not yet read that header. The WAV header carries the actual depth. Use only an identity mixer for Unity. The 16-bit packer rejects values that cannot be represented exactly. Verify controller and renderer behavior on mixed-depth album transitions before switching a live system.
+
+Run `make test-unity` to check the opt-in and fallback, including same-rate depth changes, HEAD, ranges and prepared seeks. For receiver comparisons, keep the source and decoded samples identical and vary only the output depth. Record interface bytes and decoder CPU separately. A WAV demuxer's packet size and the bridge's HTTP write size are independent.

@@ -19,7 +19,12 @@ fn resources(e: &mut Element, from: &str, to: &str, forward: bool) -> Result<()>
         if forward {
             e.attributes
                 .insert("protocolInfo".into(), "http-get:*:audio/wav:*".into());
-            e.attributes.insert("bitsPerSample".into(), "24".into());
+            if audio::native_depth() {
+                // The FLAC header is authoritative and is read after queue submission.
+                e.attributes.remove("bitsPerSample");
+            } else {
+                e.attributes.insert("bitsPerSample".into(), "24".into());
+            }
             e.attributes.remove("size");
             e.attributes.remove("bitrate");
         }

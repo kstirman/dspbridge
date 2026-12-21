@@ -5,7 +5,13 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-fn info(b: &[u8; 42]) -> Result<(u32, u32)> {
+pub(super) fn native_depth() -> bool {
+    env::var("UNITY_NATIVE_DEPTH").as_deref() == Ok("1")
+        && env::var("PROFILE").unwrap_or_else(|_| "unity".into()) == "unity"
+        && matches!(env::var("DSP_ENGINE").as_deref(), Ok("embedded" | "oneshot"))
+}
+
+fn info(b: &[u8; 42]) -> Result<(u32, u32, u32)> {
     ensure!(
         &b[..4] == b"fLaC" && b[4] & 127 == 0 && b[5..8] == [0, 0, 34],
         "FLAC STREAMINFO required"
@@ -19,19 +25,22 @@ fn info(b: &[u8; 42]) -> Result<(u32, u32)> {
             && matches!(rate, 44100 | 48000 | 88200 | 96000 | 176400 | 192000),
         "unsupported PCM"
     );
+    let stride = if native_depth() && (v >> 36) & 31 == 15 { 4 } else { 6 };
     ensure!(
-        frames > 0 && frames * 6 <= u32::MAX as u64 - 36,
+        frames > 0 && frames * stride <= u32::MAX as u64 - 36,
         "unknown or oversized length"
     );
-    Ok((rate, (frames * 6) as u32))
+    Ok((rate, frames as u32, stride as u32))
 }
-fn header(rate: u32, size: u32) -> Vec<u8> {
+fn header(rate: u32, size: u32, stride: u32) -> Vec<u8> {
     let mut h = b"RIFF".to_vec();
     h.extend((size + 36).to_le_bytes());
     h.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
     h.extend(rate.to_le_bytes());
-    h.extend((rate * 6).to_le_bytes());
-    h.extend(b"\x06\0\x18\0data");
+    h.extend((rate * stride).to_le_bytes());
+    h.extend((stride as u16).to_le_bytes());
+    h.extend(((stride * 4) as u16).to_le_bytes());
+    h.extend(b"data");
     h.extend(size.to_le_bytes());
     h
 }
@@ -177,6 +186,7 @@ fn pipeline(
     input: impl Read + Send + 'static,
     rate: u32,
     frames: u32,
+    stride: u32,
     discard: usize,
 ) -> Result<Box<dyn Read + Send>> {
     let profile = env::var("PROFILE").unwrap_or_else(|_| "unity".into());
@@ -195,6 +205,7 @@ fn pipeline(
                     profile,
                     rate,
                     frames,
+                    stride,
                     discard,
                     previous,
                     history: c.queue.clone(),
@@ -204,6 +215,7 @@ fn pipeline(
             );
         }
     }
+    ensure!(stride == 6, "external engine requires S24");
     ensure!(discard == 0, "embedded seek required");
     let mut p = Pipe(
         Command::new(env::var("CAMILLA")?)
@@ -332,11 +344,12 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
     let mut input = queue::input(c, id, source, head)?;
     let mut b = [0u8; 42];
     input.read_exact(&mut b)?;
-    let (rate, size) = info(&b).inspect_err(|_| event(tag(id), "invalid_flac", 0, 0))?;
+    let (rate, frames, stride) = info(&b).inspect_err(|_| event(tag(id), "invalid_flac", 0, 0))?;
     event(tag(id), "source_rate", rate as usize, 0);
     if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
         ensure!(rate <= 96000, "comparison rates only");
     }
+    let size = frames * stride;
     let n = size as u64 + 44;
     let Ok((x, y)) = interval(range, n) else {
         return Ok(Response::empty(416)
@@ -348,13 +361,14 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
         Box::new(std::io::empty())
     } else {
         let previous = c.queue.lock().unwrap().start(id, rate);
-        let mut bytes = Cursor::new(header(rate, size)).chain(pipeline(
+        let mut bytes = Cursor::new(header(rate, size, stride)).chain(pipeline(
             c,
             id,
             previous,
             Cursor::new(b).chain(input),
             rate,
-            size / 6,
+            frames,
+            stride,
             0,
         )?);
         ensure!(
@@ -367,7 +381,7 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
                 body,
                 start: std::time::Instant::now(),
                 sent: 0,
-                per_second: u64::from(rate) * 6,
+                per_second: u64::from(rate) * u64::from(stride),
                 len,
             })
         } else {
@@ -382,7 +396,7 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
         if head { stream } else { watch(id, len, stream) },
     )
 }
-// Start with two seconds of stereo S24, then grant one more second at a time.
+// Start with two seconds of stereo PCM, then grant one more second at a time.
 struct Burst<R> {
     body: R,
     start: std::time::Instant,
@@ -443,7 +457,7 @@ fn ranges() {
 }
 #[test]
 fn wav() {
-    let h = header(96000, 600);
+    let h = header(96000, 600, 6);
     assert_eq!(h.len(), 44);
     assert_eq!(&h[40..], &600u32.to_le_bytes());
 }

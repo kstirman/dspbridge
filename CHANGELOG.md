@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## Optional native-depth Unity WAV
+
+[Preserve 16-bit sources](rust/README.md#preserving-unity-bit-depth) in embedded Unity with `UNITY_NATIVE_DEPTH=1`. Updates packing, HTTP lengths, range offsets, pacing, prepared seeks and queue metadata. Test synthetic depth changes with `make test-unity`. The default stays at 24 bits for compatibility.
+
 ## Optional native-rate Unity comparison
 
 [make test-unity](rust/README.md#native-rate-unity-trial) builds a separate 16,384-frame Unity candidate and runs six synthetic stereo rates through standard, buffered and paced delivery. The extra HTTP buffer trades up to 128 KiB per active response and potential startup delay for write aggregation. Pacing can keep workers occupied longer. Measure both endpoints with matched inputs before adopting either. Existing builds retain their default block size and delivery.

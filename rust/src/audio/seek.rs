@@ -77,22 +77,24 @@ fn render(
     let mut input = Pending(queue::input(c, &id, &source, false)?, cancel);
     let mut b = [0; 42];
     input.read_exact(&mut b)?;
-    let (rate, size) = info(&b)?;
+    let (rate, frames, stride) = info(&b)?;
     if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
         ensure!(rate <= 96000, "comparison rates only");
     }
-    let skip = sec * rate as u64 * 6;
+    let size = frames * stride;
+    let skip = sec * rate as u64 * stride as u64;
     ensure!(skip < size as u64, "past end");
     let previous = c.queue.lock().unwrap().prior(&id, rate);
-    let discard = (skip / 6) as usize / BLOCK_FRAMES * BLOCK_FRAMES;
-    let partial = skip - discard as u64 * 6;
+    let discard = (skip / stride as u64) as usize / BLOCK_FRAMES * BLOCK_FRAMES;
+    let partial = skip - discard as u64 * stride as u64;
     let mut stream = pipeline(
         c,
         &id,
         previous,
         Cursor::new(b).chain(input),
         rate,
-        size / 6,
+        frames,
+        stride,
         discard,
     )?;
     ensure!(

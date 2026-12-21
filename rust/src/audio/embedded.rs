@@ -20,6 +20,7 @@ pub(super) struct Job {
     pub profile: String,
     pub rate: u32,
     pub frames: u32,
+    pub stride: u32,
     pub discard: usize,
     pub previous: Option<Arc<Vec<u8>>>,
     pub history: Arc<Mutex<queue::Queue>>,
@@ -177,6 +178,7 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
         profile,
         rate,
         frames,
+        stride,
         mut discard,
         input,
         previous,
@@ -273,8 +275,20 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
                 .recycled
                 .try_recv()
                 .unwrap_or_else(|_| Vec::with_capacity(OUTPUT));
-            bytes.resize(filled * 6, 0);
-            pack(&audio, &mut bytes);
+            bytes.resize(filled * stride as usize, 0);
+            if stride == 4 {
+                // Unity should only produce exactly representable input samples.
+                for (pair, i) in bytes.chunks_exact_mut(4).zip(0..) {
+                    for (dst, channel) in pair.chunks_exact_mut(2).zip(&audio.waveforms) {
+                        let scaled = channel[i] * 32768.0;
+                        let sample = scaled as i16;
+                        ensure!(sample as f64 == scaled, "lossy Unity conversion");
+                        dst.copy_from_slice(&sample.to_le_bytes());
+                    }
+                }
+            } else {
+                pack(&audio, &mut bytes);
+            }
             planes = audio.waveforms;
             if remaining == 0 {
                 if let Some(ring) = tail.take() {
