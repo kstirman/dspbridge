@@ -239,6 +239,9 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
             &profile,
             field(r, "User-Agent").unwrap_or(""),
             |action| {
+                if name == "AVTransport" && action.name == "Stop" {
+                    c.queue.lock().unwrap().stop_prefetch();
+                }
                 if name == "AVTransport"
                     && matches!(action.name.as_str(), "Stop" | "SetAVTransportURI" | "Seek")
                     && env::var("PREPARE_SEEK").as_deref() == Ok("1")

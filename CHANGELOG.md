@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## Optional next-track read-ahead
+
+[ALBUM_PREFETCH=1](rust/README.md#optional-qobuz-read-ahead) shares up to 32 MiB of compressed next-track data in memory for Qobuz. The default remains 512 KiB. A cached track can start while the origin is unavailable. Partial tracks still require network access.
+
 ## Native-rate startup checks and album endurance
 
 `make run` now validates the selected embedded profile set before discovery. This adds startup work and requires complete rate coverage for processed playback. Direct binary launches retain their prior behavior unless explicitly enabled. Use `make check-profiles` for offline validation and [make endurance](rust/README.md#album-endurance-test) for repeatable mixed-rate regression testing.
