@@ -1,5 +1,6 @@
 mod audio;
 mod control;
+mod status;
 mod discovery;
 mod queue;
 use anyhow::{ensure, Context, Result};

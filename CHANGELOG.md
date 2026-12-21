@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## 2026-12-21
+
+Optional [local status coordinator](STATUS.md) for duplicate transport and position reads. Disabled by default. No audio engine or routing changes. Test with `python3 -m unittest test_status_coordinator` and the embedded Rust tests.
+
 ## Optional native-depth Unity WAV
 
 [Preserve 16-bit sources](rust/README.md#preserving-unity-bit-depth) in embedded Unity with `UNITY_NATIVE_DEPTH=1`. Updates packing, HTTP lengths, range offsets, pacing, prepared seeks and queue metadata. Test synthetic depth changes with `make test-unity`. The default stays at 24 bits for compatibility.

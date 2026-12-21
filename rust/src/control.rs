@@ -254,6 +254,7 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
         } else {
             String::new()
         };
+        let mut shared = None;
         let tagged_body = tagged(
             c,
             &body,
@@ -261,6 +262,13 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
             &profile,
             field(r, "User-Agent").unwrap_or(""),
             |action| {
+                if name == "AVTransport" && status::read_action(action) {
+                    let expected =
+                        format!("urn:schemas-upnp-org:service:AVTransport:1#{}", action.name);
+                    if field(r, "SOAPAction").is_some_and(|v| v.trim_matches('"') == expected) {
+                        shared = Some(action.name.clone());
+                    }
+                }
                 if name == "AVTransport" && action.name == "Stop" {
                     event(0, "controller_stop", 0, 0);
                     c.queue.lock().unwrap().stop_prefetch();
@@ -288,7 +296,23 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
                 Ok(())
             },
         )?;
-        q.send_bytes(tagged_body.as_bytes())
+        if let Some(action) = shared {
+            if let Some(raw) = status::exchange(c.target, Some(&action)) {
+                return Ok(Response::from_data(incoming(c, &raw, peer)?.into_bytes())
+                    .with_header(h("Content-Type", "text/xml; charset=utf-8"))
+                    .with_header(h("EXT", ""))
+                    .boxed());
+            }
+            q.send_bytes(tagged_body.as_bytes())
+        } else if name == "AVTransport" {
+            // Even on an uncertain write outcome, discard any older snapshots.
+            status::exchange(c.target, None);
+            let result = q.send_bytes(tagged_body.as_bytes());
+            status::exchange(c.target, None);
+            result
+        } else {
+            q.send_bytes(tagged_body.as_bytes())
+        }
     } else {
         q.call()
     };
