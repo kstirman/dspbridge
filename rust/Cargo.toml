@@ -21,6 +21,7 @@ strip = true
 
 [features]
 simd = []
+large-blocks = []
 embedded = ["dep:camillalib","dep:rawsample"]
 
 [dependencies.camillalib]

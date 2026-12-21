@@ -232,7 +232,21 @@ fn main() -> Result<()> {
                 if trace {
                     event(track, "response_ready", status, start.elapsed().as_millis());
                 }
-                let result = r.respond(response);
+                let buffered = matches!(
+                    std::env::var("DELIVERY_MODE").as_deref(),
+                    Ok("buffered" | "burst")
+                );
+                let result = if buffered && r.url().starts_with("/audio/")
+                    && r.method().as_str() == "GET" && matches!(status, 200 | 206)
+                {
+                    let version = r.http_version().clone();
+                    let headers = r.headers().to_vec();
+                    let mut out = std::io::BufWriter::with_capacity(128 * 1024, r.into_writer());
+                    response.raw_print(&mut out, version, &headers, false, None)
+                        .and_then(|_| std::io::Write::flush(&mut out))
+                } else {
+                    r.respond(response)
+                };
                 if trace {
                     event(
                         track,

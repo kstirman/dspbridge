@@ -129,9 +129,13 @@ def run():
                                         input=server.flac)
             with http.urlopen(http.Request(link, method="HEAD"), timeout=5) as r:
                 assert int(r.headers["Content-Length"]) == len(reference) + 44
+            started = time.monotonic()
             with http.urlopen(link, timeout=8) as r:
                 wave = r.read()
                 assert wave[:4] == b"RIFF" and wave[44:] == reference
+                if os.environ.get("DELIVERY_MODE") == "burst":
+                    # Even the short final block after two seconds must be paced.
+                    assert time.monotonic() - started >= 0.95
             with http.urlopen(http.Request(link, headers={"Range": "bytes=-1001"}), timeout=8) as r:
                 assert r.status == 206 and r.read() == wave[-1001:]
             print(rate, bits, len(reference), "PCM and range passed")

@@ -1,4 +1,6 @@
 """Build a separate optimized executable using only the locked CamillaDSP revision."""
+import argparse
+import sys
 import json
 import os
 from pathlib import Path
@@ -39,20 +41,31 @@ def prepare(work, upstream):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--unity', action='store_true')
+    unity = parser.parse_args().unity
     cargo = os.environ.get('CARGO', 'cargo')
     args = [cargo, 'metadata', '--locked', '--features', 'embedded', '--format-version=1']
     data = json.loads(subprocess.check_output(args, cwd=ROOT))
     package, = [p for p in data['packages'] if p['name'] == 'camilladsp' and p['source'] == SOURCE]
-    target = ROOT / 'target' / 'optimized'
+    target = ROOT / 'target' / ('unity' if unity else 'optimized')
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
         work = Path(tmp)
         prepare(work, Path(package['manifest_path']).parent)
+        if unity:
+            subprocess.run([sys.executable, str(ROOT / 'profiles.py')], cwd=work, check=True)
+            for profile in work.glob('unity-*.yml'):
+                replace(profile, 'chunksize: 8192', 'chunksize: 16384')
+        features = 'embedded,simd' + (',large-blocks' if unity else '')
         for action in ('test', 'build'):
             subprocess.run([cargo, action, '--offline', '--locked', '--release',
-                            '--features', 'embedded,simd', '--target-dir', str(work / 'build')],
+                            '--features', features, '--target-dir', str(work / 'build')],
                            cwd=work, check=True)
         name = 'dspbridge-rust'
+        if unity:
+            for profile in work.glob('unity-*.yml'):
+                os.replace(profile, target / profile.name)
         os.replace(work / 'build/release' / name, target / name)
         print(target / name)
 

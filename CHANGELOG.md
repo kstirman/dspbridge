@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## Optional native-rate Unity comparison
+
+[make test-unity](rust/README.md#native-rate-unity-trial) builds a separate 16,384-frame Unity candidate and runs six synthetic stereo rates through standard, buffered and paced delivery. The extra HTTP buffer trades up to 128 KiB per active response and potential startup delay for write aggregation. Pacing can keep workers occupied longer. Measure both endpoints with matched inputs before adopting either. Existing builds retain their default block size and delivery.
+
 ## Optional mixer reuse and targeted SIMD
 
 [make optimized](rust/README.md#optional-pooled-mixer-and-simd) builds a separate embedded renderer with per-mixer stereo buffer reuse and runtime AVX2 normalization. Adds sample, tail, buffer identity and metadata tests. In 30-second synthetic stereo FIR trials at 44.1 and 96 kHz the prototype reduced worker allocation volume with overlapping CPU ranges. The extra pair trades retained memory for fewer temporary allocations. Compare locally before switching. Mac unit tests use the system UUID tool because Linux procfs is unavailable.

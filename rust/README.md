@@ -169,3 +169,17 @@ Set `PREPARE_SEEK=1` on the embedded worker to try preparing an integer-second U
 - Unsupported seek formats, busy or failed preparation, timeouts and unmatched ranges use ordinary forwarding or rendering. Slow sources may need a second fetch and can still underrun. Paused seeks may outlive the prepared stream.
 
 Run `python3 seek_test.py` from the same prepared build directory as the persistent regression. It compares the packed 24-bit output with an independent offline CamillaDSP render for Flat and FIR, using 16- and 24-bit stereo FLAC at 44.1, 48, 88.2 and 96 kHz. It verifies the source sample rate is retained, then checks each seek against the full render, one source fetch per prepared seek, partial last blocks, Stop invalidation and early successor downloads. The test uses a loopback renderer. Verify actual seek timing and renderer underrun counters separately.
+
+## Native-rate Unity trial
+
+Run `make test-unity` with the optimized build prerequisites and FFmpeg. This builds a separate pooled mixer and SIMD candidate in `rust/target/unity`, regenerates its six Unity profiles, then checks synthetic full tracks, HEAD and suffix ranges on loopback. Keep custom profiles elsewhere. To repeat only the delivery tests, run `python3 -B rust/test_unity_delivery.py`.
+
+Use the candidate directory as the working directory with the usual private renderer and listener settings and a unique bridge identity. Set `DSP_ENGINE=embedded PROFILE=unity CHECK_PROFILES=1 BYPASS=0`. This pair uses 16,384-frame blocks. Other builds still use 8,192 by default. Unity preserves native rates and packs stereo samples as 24-bit WAV. **There is no gain reduction or room correction.** Check level locally before listening.
+
+Compare the same source and same binary with one setting changed at a time.
+
+- Unset `DELIVERY_MODE` or use `standard` for normal HTTP delivery.
+- `buffered` puts a 128 KiB buffer around successful audio GET responses. This can delay first data. Writes may split or combine below the application layer.
+- `burst` adds a two-second initial byte allowance followed by one second per second on ordinary renders. It counts WAV bytes including the header. Each range restarts the budget. Already prepared seeks skip pacing. A slow consumer may catch up after a stall. This is an experimental sender clock with no renderer feedback or guarantee about packet timing.
+
+Keep the direct renderer available. Compare renderer CPU over full tracks and steady windows separately, incoming traffic, interrupts, outgoing traffic, and errors. Compressed silence can greatly understate the cost of receiving FLAC. Treat synthetic results as transport checks. Stop the trial and return to the previous binary, profiles and environment to roll back.

@@ -88,7 +88,7 @@ impl Read for Pipe {
         self.0.stdout.as_mut().unwrap().read(b)
     }
 }
-const BLOCK_FRAMES: usize = 8192;
+const BLOCK_FRAMES: usize = if cfg!(feature = "large-blocks") { 16384 } else { 8192 };
 const HISTORY: usize = 65536 * 16;
 
 // Symphonia requires Sync even for single-owner, non-seekable media.
@@ -361,7 +361,18 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
             std::io::copy(&mut bytes.by_ref().take(x), &mut std::io::sink())? == x,
             "short seek"
         );
-        Box::new(bytes.take(len))
+        let body = bytes.take(len);
+        if std::env::var("DELIVERY_MODE").as_deref() == Ok("burst") {
+            Box::new(Burst {
+                body,
+                start: std::time::Instant::now(),
+                sent: 0,
+                per_second: u64::from(rate) * 6,
+                len,
+            })
+        } else {
+            Box::new(body)
+        }
     };
     response(
         range,
@@ -371,6 +382,33 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
         if head { stream } else { watch(id, len, stream) },
     )
 }
+// Start with two seconds of stereo S24, then grant one more second at a time.
+struct Burst<R> {
+    body: R,
+    start: std::time::Instant,
+    sent: u64,
+    per_second: u64,
+    len: u64,
+}
+
+impl<R: Read> Read for Burst<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.sent == self.len || buf.is_empty() {
+            return Ok(0);
+        }
+        let second = self.sent / self.per_second;
+        let due = std::time::Duration::from_secs(second.saturating_sub(1));
+        if let Some(delay) = due.checked_sub(self.start.elapsed()) {
+            std::thread::sleep(delay);
+        }
+        let remaining = self.per_second - self.sent % self.per_second;
+        let limit = buf.len().min(remaining as usize);
+        let count = self.body.read(&mut buf[..limit])?;
+        self.sent += count as u64;
+        Ok(count)
+    }
+}
+
 fn response(
     range: &str,
     x: u64,
