@@ -1,6 +1,6 @@
-# Optional 24-hour evaluation
+# Original DSPBridge 24-hour evaluation
 
-The evaluation timer is a local service policy. It does not grant or extend any vendor license. For normal use, see the [persistent service](README.md#installation). Never run both units together.
+The evaluation timer is a local service policy. It does not grant or extend any vendor license. For normal use, see the [persistent service](ORIGINAL.md#installation). Never run both units together.
 
 ## Prepare a private trial
 

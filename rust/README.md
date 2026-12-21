@@ -1,18 +1,20 @@
-# DSPBridge Rust preview
+# DSPBridge Rust implementation
 
-This optional Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Rust needs no ConvoProxy installation or service. Obtain CamillaDSP separately for external processing and reference tests. FFmpeg is used by the test and profile tools only. The existing service is independent.
+[Quick start](../README.md#installation) · [Original ConvoProxy integration](../ORIGINAL.md)
+
+This Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Rust needs no ConvoProxy installation or service. Obtain CamillaDSP separately for external processing and reference tests. FFmpeg is used by the test and profile tools only. The existing service is independent.
 
 ## Scope
 
 Use a trusted isolated IPv4 /24. The controller interface accepts unauthenticated transport and volume commands from that subnet. It forwards event subscriptions directly to the target, which must be able to reach the subscribing controller. Media GET and HEAD are restricted to the host and renderer. Keep the listening socket off public interfaces. Only one controller or renderer route should drive the physical output at a time.
 
-The target must expose /description.xml with URLBase and the AVTransport, RenderingControl and ConnectionManager service paths used in src/control.rs. Startup checks its UDN. The new renderer advertises its own UUID and uses a bounded in-memory map of 64 stream URLs. It does not store a playlist or restore a queue after restart.
+The target must expose /description.xml with URLBase and the AVTransport, RenderingControl and ConnectionManager service paths used in src/control.rs. Startup checks its UDN. The Rust renderer advertises its own UUID and uses a bounded in-memory map of 64 stream URLs. It does not store a playlist or restore a queue after restart.
 
 Processing accepts local MinimServer HTTP FLAC under /minimserver/ on the same IPv4 address, port 9790. SOURCE_PORT can override the port. Use stereo 16- or 24-bit sources with valid STREAMINFO lengths and the six rates in profiles.py. Symphonia decodes FLAC blocks in Rust. The external path interleaves them as little-endian float64 for CamillaDSP. The decoder requires consecutive sample timestamps and a known total frame count. Decoding failures can truncate the HTTP response. There is no FFmpeg fallback. CamillaDSP runs at unity gain and emits packed 24-bit samples. Rust frames the WAV to the original sample count. Seek requests reprocess from the start, which can be slow. Unsupported inputs can fail at selection or fetch. DSD and automatic fallback are unsupported.
 
 ## Build and verify
 
-Use stable Rust for the build. Tests also need Python 3, FFmpeg and a CamillaDSP 2.0.1 executable. Set CAMILLA to its absolute path. From this directory run
+For the embedded build, follow the [root instructions](../README.md#installation). The following commands exercise the external engine. Use stable Rust for the build. Tests also need Python 3, FFmpeg and a CamillaDSP 2.0.1 executable. Set CAMILLA to its absolute path. From this directory run
 
 ```sh
 cargo test --locked --release
@@ -24,7 +26,7 @@ python3 boundary.py
 
 The generator creates six new unity files and refuses to overwrite. The loopback smoke test reserves ports 19013 and 19014. It exercises a synthetic source, mock renderer, current and next metadata, HEAD, full GET and suffix seeks. It compares decoded PCM at all six rates. It never selects a physical renderer.
 
-## Optional trial
+## Run the renderer
 
 Set LISTEN to the host LAN IPv4 address and an unused port, RENDERER to the target IPv4 address and HTTP port, RENDERER_UDN to its full UDN, and BRIDGE_UUID to a new stable UUID without the uuid prefix. Remove the obsolete CONNECTION_SCPD setting. Only a 404 for /ConnectionManager/scpd.xml selects the built-in ConnectionManager v1 description. It assumes the target implements GetProtocolInfo, GetCurrentConnectionIDs and GetCurrentConnectionInfo. Control requests still go to the target. Launch target/release/dspbridge-rust from the profile directory as an unprivileged user. Stop that process to roll back. No system installation or automatic startup is required.
 
@@ -69,15 +71,15 @@ Synthetic profiles exercise flat gain, three biquads and stereo FIR at 44.1 and 
 
 The driver rejects different PCM hashes between builds. The report checks matching inputs, YAML, binary consistency and repetition counts. CPU includes process startup through reaped descendants. First-block and wall times cover the HTTP GET through 4096 PCM bytes and the full response respectively. PSS, threads and processes are sampled about every 12 ms. Read/write calls come from Linux process I/O after worker exit. Short peaks can be missed. Exclude the fixture server and client. This measures burst processing with a fresh process per track. It cannot establish real-time latency, whole-host power or audible continuity.
 
-## Optional embedded CamillaDSP trial
+## Embedded CamillaDSP and external processing
 
-The default build still uses the external executable. The optional build links [CamillaDSP 2.0.1](https://github.com/HEnquist/camilladsp/tree/aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85) as camillalib with its default features disabled. Review the [upstream GPLv3 license](https://github.com/HEnquist/camilladsp/blob/aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85/LICENSE.txt) before distributing a linked executable. The bridge sources remain MIT. Cargo needs access to the pinned Git revision. The Linux build also needs pkg-config and ALSA development files.
+The root Makefile selects embedded processing. Direct Cargo builds without feature flags use the external executable. The embedded build links [CamillaDSP 2.0.1](https://github.com/HEnquist/camilladsp/tree/aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85) as camillalib with its default features disabled. Review the [upstream GPLv3 license](https://github.com/HEnquist/camilladsp/blob/aa33441c8e8e88891248b0b2b5ad7c76e6c7cf85/LICENSE.txt) before distributing a linked executable. The bridge sources remain MIT. Cargo needs access to the pinned Git revision. The Linux build also needs pkg-config and ALSA development files.
 
 Build with `cargo build --locked --release --features embedded`. Select one mode with DSP_ENGINE when starting that binary.
 
 | Mode | HTTP workers | Processing |
 |---|---:|---|
-| external (default) | 8 | CamillaDSP child per stream |
+| external (when DSP_ENGINE is unset) | 8 | CamillaDSP child per stream |
 | compact | 4 | Same external child, fewer HTTP workers |
 | oneshot | 4 | New in-process pipeline and worker per stream |
 | embedded | 4 | One retained worker with a reusable pipeline |
