@@ -7,6 +7,7 @@ import time
 import tempfile
 import uuid
 import urllib.request as http
+from urllib.error import HTTPError
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
@@ -26,6 +27,10 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == "/description.xml":
             return self.reply(b"""<root><device><UDN>fixture</UDN>
             <friendlyName/><modelName/><manufacturer/></device><URLBase/></root>""")
+        if self.path.endswith("/scpd.xml"):
+            if self.server.descriptor_status == 200:
+                return self.reply(b"<scpd><native/></scpd>")
+            return self.send_error(self.server.descriptor_status)
         assert self.path == "/minimserver/test.flac"
         if not hasattr(self.server, "flac"):
             return self.send_error(404)
@@ -41,6 +46,41 @@ class Fixture(BaseHTTPRequestHandler):
         self.reply(b"<ok/>")
 
 
+def check_descriptors(server, base):
+    path = base + "/ConnectionManager/scpd.xml"
+    server.descriptor_status = 404
+    with http.urlopen(path, timeout=3) as response:
+        assert response.headers.get_content_type() == "text/xml"
+        doc = ET.parse(response)
+    assert doc.getroot().tag == "{urn:schemas-upnp-org:service-1-0}scpd"
+    ns = {"": "urn:schemas-upnp-org:service-1-0"}
+    states = {s.findtext("name", namespaces=ns) for s in doc.findall("serviceStateTable/stateVariable", ns)}
+    signatures = {}
+    for action in doc.findall("actionList/action", ns):
+        args = []
+        for arg in action.findall("argumentList/argument", ns):
+            assert arg.findtext("relatedStateVariable", namespaces=ns) in states
+            args.append(arg.findtext("direction", namespaces=ns) + ":" + arg.findtext("name", namespaces=ns))
+        signatures[action.findtext("name", namespaces=ns)] = " ".join(args)
+    assert signatures == {
+        "GetProtocolInfo": "out:Source out:Sink",
+        "GetCurrentConnectionIDs": "out:ConnectionIDs",
+        "GetCurrentConnectionInfo": ("in:ConnectionID out:RcsID out:AVTransportID out:ProtocolInfo "
+                                     "out:PeerConnectionManager out:PeerConnectionID out:Direction out:Status"),
+    }
+    for url, status in [(base + "/AVTransport/scpd.xml", 404), (path, 503)]:
+        server.descriptor_status = status
+        try:
+            http.urlopen(url, timeout=3)
+        except HTTPError as exc:
+            assert exc.code == status
+        else:
+            raise AssertionError("masked renderer error")
+    server.descriptor_status = 200
+    with http.urlopen(path, timeout=3) as response:
+        assert ET.parse(response).find("native") is not None
+
+
 def run():
     server = ThreadingHTTPServer(("127.0.0.1", 19014), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -51,6 +91,7 @@ def run():
                RENDERER_UDN="fixture", BRIDGE_UUID=str(uuid.uuid4()), BYPASS="0")
     # The driver uses FFmpeg for fixtures. The release bridge must run without it.
     env["CAMILLA"] = os.path.abspath(env["CAMILLA"])
+    env["CONNECTION_SCPD"] = "/nonexistent/obsolete.xml"
     env["PATH"] = "/nonexistent"
     p = sp.Popen(["target/release/dspbridge-rust"], env=env)
     try:
@@ -63,6 +104,7 @@ def run():
                 break
             except OSError:
                 time.sleep(.05)
+        check_descriptors(server, base)
         for key in ("Current", "Next"):
             action = "SetAVTransportURI" if key == "Current" else "SetNextAVTransportURI"
             didl = escape(f"<DIDL><res>{source}</res></DIDL>")

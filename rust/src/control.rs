@@ -273,13 +273,9 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
     let status = res.status();
     // Some renderers implement the control endpoint but omit its descriptor.
     if status == 404 && name == "ConnectionManager" && end == "scpd.xml" {
-        if let Ok(file) = env::var("CONNECTION_SCPD") {
-            let data = std::fs::read(file)?;
-            ensure!(Element::parse(&data[..])?.name == "scpd", "bad SCPD");
-            return Ok(Response::from_data(data)
-                .with_header(h("Content-Type", "text/xml"))
-                .boxed());
-        }
+        return Ok(Response::from_data(include_bytes!("connection_manager.xml").as_slice())
+            .with_header(h("Content-Type", "text/xml; charset=utf-8"))
+            .boxed());
     }
     let headers = ["Content-Type", "SID", "TIMEOUT", "EXT"]
         .into_iter()

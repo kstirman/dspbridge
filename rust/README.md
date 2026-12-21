@@ -1,6 +1,6 @@
 # DSPBridge Rust preview
 
-This optional Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Obtain CamillaDSP and any vendor descriptor separately. FFmpeg is used by the test and profile tools only. The existing service is independent.
+This optional Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Rust needs no ConvoProxy installation or service. Obtain CamillaDSP separately for external processing and reference tests. FFmpeg is used by the test and profile tools only. The existing service is independent.
 
 ## Scope
 
@@ -26,7 +26,7 @@ The generator creates six new unity files and refuses to overwrite. The loopback
 
 ## Optional trial
 
-Set LISTEN to the host LAN IPv4 address and an unused port, RENDERER to the target IPv4 address and HTTP port, RENDERER_UDN to its full UDN, and BRIDGE_UUID to a new stable UUID without the uuid prefix. Optionally set CONNECTION_SCPD to a trusted local ConnectionManager.xml for a target whose SCPD returns 404. Launch target/release/dspbridge-rust from the profile directory as an unprivileged user. Stop that process to roll back. No system installation or automatic startup is required.
+Set LISTEN to the host LAN IPv4 address and an unused port, RENDERER to the target IPv4 address and HTTP port, RENDERER_UDN to its full UDN, and BRIDGE_UUID to a new stable UUID without the uuid prefix. Remove the obsolete CONNECTION_SCPD setting. Only a 404 for /ConnectionManager/scpd.xml selects the built-in ConnectionManager v1 description. It assumes the target implements GetProtocolInfo, GetCurrentConnectionIDs and GetCurrentConnectionInfo. Control requests still go to the target. Launch target/release/dspbridge-rust from the profile directory as an unprivileged user. Stop that process to roll back. No system installation or automatic startup is required.
 
 For a separate URI passthrough trial, set BYPASS=1 before launch. That forwards original URIs to the target without the local FLAC restriction or any DSP. Leave it unset for processing. Compare identical local sources and equal volume. Verify target format, event delivery and track boundaries on the actual system. Synthetic checks alone cannot establish audible quality or compatibility with a particular player.
 

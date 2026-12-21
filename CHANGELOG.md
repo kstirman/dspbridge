@@ -1,5 +1,9 @@
 # Experimental renderer changes
 
+## Standalone Rust descriptor
+
+Rust now embeds a ConnectionManager v1 fallback for renderers missing that description. Remove CONNECTION_SCPD from launchers. The embedded engine also needs no CAMILLA executable at runtime. The original ConvoProxy service and attribution are unchanged.
+
 ## Native FLAC playback
 
 The opt-in Rust renderer now uses Symphonia for streaming stereo FLAC. It removes a child process from playback while retaining the CamillaDSP worker and existing FIR history. Unsupported or damaged FLAC can fail without a fallback. The original renderer is unchanged. The [loopback benchmark](rust/README.md#reproducible-decoder-comparison-on-linux) checks output hashes and compares CPU, first-block latency, memory, threads and I/O at three rates. The driver and offline checks still use FFmpeg. Live streaming, long queues and actual hardware require separate validation.
