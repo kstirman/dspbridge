@@ -50,6 +50,31 @@ The controller signs into Qobuz and supplies time-limited FLAC links through UPn
 
 Turn on Gapless separately for each output in JPLAY. Keep full metadata. A SetNextAVTransportURI request starts a bounded 512 KiB range prefetch. When a prior decode finishes before the next same-rate fetch, the FIR worker primes CamillaDSP with the previous 65,536 input frames and discards the corresponding output. A fresh selection resets history. A rate change, a canceled stream or an early overlapping fetch can start with empty history. Actual transitions depend on the player sending the queue and the renderer scheduling it.
 
+### Adaptive buffering and recovery
+
+For a controlled trial set `ALBUM_PREFETCH=adaptive` and `DSP_DIAGNOSTICS=1` before launch. Unset both and restart to return to the default 512 KiB prefetch without tracing. The fixed `ALBUM_PREFETCH=1` mode below remains available. Adaptive mode applies to accepted Qobuz sources and the loopback test listener. Ordinary LAN library sources keep the default policy.
+
+A renderer GET starts a producer if there is no queued window to claim. The controller’s next URI can start another producer in advance. The first GET claims that window, while a queued HEAD can inspect the header without consuming audio. A new selection or Stop releases the queued reference. An active reader can finish independently. Unclaimed windows become ineligible after 120 seconds. Repeat GETs and seeks may open fresh downloads.
+
+The producer estimates two minutes of FLAC from Content-Length and STREAMINFO duration. After a retry or a read stall of at least 500 ms it targets five minutes for the rest of the stream. These are encoded byte estimates relative to decoder consumption. Variable bitrate and downstream buffering affect actual play time. Playback starts as data arrives. A full window pauses downloading until consumption frees space. There is a 64 MiB payload ceiling per window and at most three concurrent windows per process, plus allocator, DSP and network overhead. Excess requests fall back to ordinary fetching. Unknown length uses an 8 MiB target without midstream resume.
+
+After transport errors, short reads or HTTP 408, 500, 502, 503 or 504, the producer can retry three times per stream with 250, 750 and 2000 ms backoff. Reads have a four-second socket timeout. A resume requires the expected 206 byte range and total size, matching strong ETag when supplied initially, and identical overlap of up to 4096 bytes. It fails closed on changed data. Authentication failures and expired links may require fresh selection. Buffering cannot recover an outage lasting longer than available audio and retries.
+
+Run `python3 -B adaptive_test.py` from this directory after the embedded release build. Requires Python 3.10+, FFmpeg and free loopback ports 19013/19014. Includes a 330-second generated source, a stalled transfer, truncated body, changed data, invalid resume offset, complete outage and a cached successor. Run separately from other loopback tests.
+
+### Reading diagnostics
+
+Each optional stderr event begins with `dspbridge`, Unix milliseconds and a numeric tag derived from an internal link. No titles, source URLs, request headers or account identifiers are emitted by this trace. A tag can cover repeated requests. Compare synchronized renderer logs with events for the same time window.
+
+| Events | What to check |
+|---|---|
+| controller_current, controller_next, renderer_get, renderer_head | When the controller supplied a track and when the renderer requested it. A late next URI limits prefetch. |
+| http_response, http_error, connect_failed, origin_slow, origin_break | Origin status or connection failure. A slow read alone does not establish an audible dropout. |
+| target_120s, target_300s, buffer_bytes, buffer_at_open, window_full | The value is compressed bytes. window_limit means the adaptive slots were occupied. |
+| startup_wait, buffer_empty, retry, resumed, resume_rejected, identity_changed | The value is the byte offset. For retry the last field is the retry number. Other waits use milliseconds. |
+| response_ready, pipeline_wait, pipeline_error, pcm_short, pcm_complete | Status at response start, delay producing output and bytes read by the HTTP server. A seek or cancellation can shorten a response. |
+| downstream_read_gap, response_write_error, response_end | Check client pacing, backpressure and connection loss against renderer underruns. A completed HTTP response cannot prove audible playback. |
+
 ### Optional Qobuz read-ahead
 
 Set `ALBUM_PREFETCH=1` before launch to request up to 32 MiB of the next controller-supplied Qobuz FLAC when SetNextAVTransportURI arrives. This also applies to fixtures on a loopback listener. Normal LAN library playback keeps the 512 KiB policy. Leave the variable unset to restore the default everywhere.

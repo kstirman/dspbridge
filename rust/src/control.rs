@@ -150,6 +150,16 @@ fn tagged(
     drop(map);
     transform(&mut doc, &uri, &link, true)?;
     let result = xml(&doc)?;
+    event(
+        tag(&link),
+        if next {
+            "controller_next"
+        } else {
+            "controller_current"
+        },
+        0,
+        0,
+    );
     c.queue.lock().unwrap().select(&link, next);
     if next && !cfg!(test) {
         queue::warm(c, link, uri)
@@ -240,6 +250,7 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
             field(r, "User-Agent").unwrap_or(""),
             |action| {
                 if name == "AVTransport" && action.name == "Stop" {
+                    event(0, "controller_stop", 0, 0);
                     c.queue.lock().unwrap().stop_prefetch();
                 }
                 if name == "AVTransport"
@@ -276,9 +287,11 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
     let status = res.status();
     // Some renderers implement the control endpoint but omit its descriptor.
     if status == 404 && name == "ConnectionManager" && end == "scpd.xml" {
-        return Ok(Response::from_data(include_bytes!("connection_manager.xml").as_slice())
-            .with_header(h("Content-Type", "text/xml; charset=utf-8"))
-            .boxed());
+        return Ok(
+            Response::from_data(include_bytes!("connection_manager.xml").as_slice())
+                .with_header(h("Content-Type", "text/xml; charset=utf-8"))
+                .boxed(),
+        );
     }
     let headers = ["Content-Type", "SID", "TIMEOUT", "EXT"]
         .into_iter()

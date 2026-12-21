@@ -85,27 +85,58 @@ fn handle(c: &Arc<Config>, r: &mut Request) -> Result<ResponseBox> {
     }
     control::relay(c, r, peer)
 }
+fn tag(id: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    id.hash(&mut hash);
+    hash.finish()
+}
+
+fn diagnostics() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env::var("DSP_DIAGNOSTICS").as_deref() == Ok("1"))
+}
+
+// Only static labels, hashed internal links and numeric fields may enter the log.
+fn event(track: u64, stage: &'static str, value: usize, elapsed_ms: u128) {
+    if diagnostics() {
+        use std::io::Write;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let _=writeln!(std::io::stderr().lock(),"dspbridge ts_ms={} track={track:016x} stage={stage} value={value} elapsed_ms={elapsed_ms}",now.as_millis());
+    }
+}
+
 fn agent() -> ureq::Agent {
+    timed_agent(20)
+}
+fn timed_agent(read_secs: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(read_secs))
         .timeout_write(Duration::from_secs(10))
         .build()
 }
 fn main() -> Result<()> {
-    if env::args_os().nth(1).is_some_and(|arg| arg == "--check-profiles") {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-profiles")
+    {
         #[cfg(feature = "embedded")]
         return audio::check_profiles();
         #[cfg(not(feature = "embedded"))]
         anyhow::bail!("profile checks require the embedded feature");
     }
     #[cfg(feature = "embedded")]
-    if env::var("CHECK_PROFILES").as_deref() == Ok("1")
-        && env::var("BYPASS").as_deref() != Ok("1")
+    if env::var("CHECK_PROFILES").as_deref() == Ok("1") && env::var("BYPASS").as_deref() != Ok("1")
     {
         ensure!(
-            matches!(env::var("DSP_ENGINE").as_deref(), Ok("embedded" | "oneshot")),
+            matches!(
+                env::var("DSP_ENGINE").as_deref(),
+                Ok("embedded" | "oneshot")
+            ),
             "profile checks require an embedded engine"
         );
         audio::check_profiles()?;
@@ -177,8 +208,43 @@ fn main() -> Result<()> {
         let (c, s) = (c.clone(), server.clone());
         thread::spawn(move || {
             for mut r in s.incoming_requests() {
+                let trace = diagnostics() && r.url().starts_with("/audio/");
+                let track = if trace {
+                    tag(&format!("http://{}{}", c.addr, r.url()))
+                } else {
+                    0
+                };
+                let start = std::time::Instant::now();
+                if trace {
+                    event(
+                        track,
+                        if r.method().as_str() == "HEAD" {
+                            "renderer_head"
+                        } else {
+                            "renderer_get"
+                        },
+                        0,
+                        0,
+                    );
+                }
                 let response = handle(&c, &mut r).unwrap_or_else(|_| Response::empty(502).boxed());
-                let _ = r.respond(response);
+                let status = response.status_code().0 as usize;
+                if trace {
+                    event(track, "response_ready", status, start.elapsed().as_millis());
+                }
+                let result = r.respond(response);
+                if trace {
+                    event(
+                        track,
+                        if result.is_ok() {
+                            "response_end"
+                        } else {
+                            "response_write_error"
+                        },
+                        status,
+                        start.elapsed().as_millis(),
+                    );
+                }
             }
         });
     }

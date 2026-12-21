@@ -154,27 +154,25 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
     };
     let mut tail = None;
     if profile == "fir" {
-        let ring = previous
-            .as_ref()
-            .map_or_else(|| vec![0; HISTORY], |p| p.as_ref().clone());
+        let mut ring = vec![0; HISTORY];
         // A full impulse length replaces all prior overlap and delay state,
         // including the padding on the previous track's last short block.
         if reused || previous.is_some() {
-            for chunk in ring.chunks_exact(INPUT) {
+            let prior = previous.as_deref().unwrap_or(&ring);
+            for chunk in prior.chunks_exact(INPUT) {
                 engine.chunk(chunk, INPUT);
             }
+        }
+        // Only short tracks need to retain any predecessor bytes.
+        if let Some(prior) = previous {
+            let keep = HISTORY.saturating_sub(frames as usize * 16);
+            ring[..keep].copy_from_slice(&prior[HISTORY - keep..]);
         }
         tail = Some(ring);
     }
     let mut planes = vec![vec![0.0; CHUNK]; 2];
     let mut filled = 0;
     let mut remaining = frames as usize;
-    // Only the final impulse length can affect a successor. Short tracks
-    // keep the missing prefix from the preceding input history.
-    if let Some(ring) = tail.as_mut() {
-        let keep = HISTORY.saturating_sub(remaining * 16);
-        ring.copy_within(HISTORY - keep.., 0);
-    }
     decode_planes(input, rate, frames, |left, right| {
         let mut offset = 0;
         while offset < left.len() {

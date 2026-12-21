@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## Adaptive playback trial
+
+[Opt-in rolling FLAC buffering and diagnostics](rust/README.md#adaptive-buffering-and-recovery) cover current and queued Qobuz tracks with bounded retries and checked range recovery. Fixed prefetch readers share compressed bytes and FIR priming borrows the preceding history. The standard build remains portable. Use the loopback tests to check output before timing alternative CPU targets.
+
 ## Optional next-track read-ahead
 
 [ALBUM_PREFETCH=1](rust/README.md#optional-qobuz-read-ahead) shares up to 32 MiB of compressed next-track data in memory for Qobuz. The default remains 512 KiB. A cached track can start while the origin is unavailable. Partial tracks still require network access.

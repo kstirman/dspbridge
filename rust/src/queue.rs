@@ -1,7 +1,16 @@
 //! Bounded next-track warmup and optional FIR input history.
 use super::*;
 use std::{io::Cursor, time::Instant};
+mod adaptive;
 mod album;
+
+#[derive(Clone)]
+struct SharedPrefix(Arc<Vec<u8>>);
+impl AsRef<[u8]> for SharedPrefix {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
 type Input = Box<dyn Read + Send>;
 const PREFIX: usize = 512 * 1024;
 #[derive(Default)]
@@ -10,11 +19,13 @@ pub struct Queue {
     next: String,
     previous: String,
     album: Option<(Instant, Arc<album::Album>)>,
-    prefix: Option<(Instant, Vec<u8>)>,
+    window: Option<(Instant, Arc<adaptive::Window>)>,
+    prefix: Option<(Instant, SharedPrefix)>,
     history: VecDeque<(String, u32, Arc<Vec<u8>>)>,
 }
 impl Queue {
     pub fn stop_prefetch(&mut self) {
+        self.window = None;
         self.album = None;
     }
     pub fn seek_source(&self) -> (String, bool) {
@@ -29,11 +40,13 @@ impl Queue {
             self.next.clear();
             self.previous.clear();
             self.history.clear();
+            self.window = None;
             self.album = None;
             self.prefix = None;
         } else if self.next != id {
             self.next = id.to_owned();
             self.previous = self.current.clone();
+            self.window = None;
             self.album = None;
             self.prefix = None;
         }
@@ -94,6 +107,18 @@ fn get(client: &ureq::Agent, source: &str, range: Option<&str>) -> Result<ureq::
     q.call().map_err(|_| anyhow::anyhow!("media fetch"))
 }
 pub fn warm(c: &Config, id: String, source: String) {
+    if adaptive::enabled(c, &source) {
+        let mut q = c.queue.lock().unwrap();
+        if q.next == id
+            && q.window
+                .as_ref()
+                .is_none_or(|(t, _)| t.elapsed().as_secs() >= 120)
+        {
+            q.window = None;
+            q.window = adaptive::Window::open(&id, &source, true).map(|w| (Instant::now(), w));
+        }
+        return;
+    }
     let (queue, client) = (c.queue.clone(), c.client.clone());
     if c.prefetch
         .compare_exchange(
@@ -110,8 +135,13 @@ pub fn warm(c: &Config, id: String, source: String) {
         && (qobuz(&source) || c.addr.ip().is_loopback())
     {
         let mut q = queue.lock().unwrap();
-        if q.next != id || q.album.as_ref().is_some_and(|(t, _)| t.elapsed().as_secs() < 120) {
-            c.prefetch.store(false, std::sync::atomic::Ordering::Release);
+        if q.next != id
+            || q.album
+                .as_ref()
+                .is_some_and(|(t, _)| t.elapsed().as_secs() < 120)
+        {
+            c.prefetch
+                .store(false, std::sync::atomic::Ordering::Release);
             return;
         }
         let cache = Arc::new(album::Album::default());
@@ -138,7 +168,7 @@ pub fn warm(c: &Config, id: String, source: String) {
             ensure!(data.starts_with(b"fLaC"), "not FLAC");
             let mut q = queue.lock().unwrap();
             if q.next == id {
-                q.prefix = Some((Instant::now(), data));
+                q.prefix = Some((Instant::now(), SharedPrefix(Arc::new(data))));
             }
             Ok(())
         };
@@ -151,6 +181,33 @@ pub fn warm(c: &Config, id: String, source: String) {
     });
 }
 pub fn input(c: &Config, id: &str, source: &str, head: bool) -> Result<Input> {
+    if adaptive::enabled(c, source) {
+        let window = {
+            let mut q = c.queue.lock().unwrap();
+            if q.next == id
+                && q.window
+                    .as_ref()
+                    .is_some_and(|(t, w)| t.elapsed().as_secs() < 120 && !w.failed())
+            {
+                if head {
+                    q.window.as_ref().map(|(_, w)| w.clone())
+                } else {
+                    q.window.take().map(|(_, w)| w)
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(w) = window.or_else(|| {
+            if head {
+                None
+            } else {
+                adaptive::Window::open(id, source, false)
+            }
+        }) {
+            return Ok(w.reader(head));
+        }
+    }
     let bytes = {
         let q = c.queue.lock().unwrap();
         if let Some((t, cache)) = &q.album {
@@ -169,7 +226,7 @@ pub fn input(c: &Config, id: &str, source: &str, head: bool) -> Result<Input> {
         if head {
             return Ok(Box::new(Cursor::new(data)));
         }
-        let offset = data.len();
+        let offset = data.as_ref().len();
         if offset == PREFIX {
             if let Ok(r) = get(&c.client, source, Some(&format!("bytes={offset}-"))) {
                 if r.status() == 206

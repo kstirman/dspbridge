@@ -262,17 +262,78 @@ fn tail_wraps_and_replaces() {
     ring.rotate_left(pos);
     assert_eq!(ring, [7, 8, 9, 10]);
 }
+struct OutputWatch {
+    stream: Box<dyn Read + Send>,
+    track: u64,
+    sent: u64,
+    expected: u64,
+    last: std::time::Instant,
+}
+impl Read for OutputWatch {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let gap = self.last.elapsed().as_millis();
+        if gap >= 500 {
+            event(self.track, "downstream_read_gap", self.sent as usize, gap);
+        }
+        let start = std::time::Instant::now();
+        let result = self.stream.read(buf);
+        self.last = std::time::Instant::now();
+        let ms = start.elapsed().as_millis();
+        if ms >= 500 {
+            event(self.track, "pipeline_wait", self.sent as usize, ms);
+        }
+        match result {
+            Ok(n) => self.sent += n as u64,
+            Err(_) => event(self.track, "pipeline_error", self.sent as usize, ms),
+        }
+        result
+    }
+}
+impl Drop for OutputWatch {
+    fn drop(&mut self) {
+        event(
+            self.track,
+            if self.sent == self.expected {
+                "pcm_complete"
+            } else {
+                "pcm_short"
+            },
+            self.sent as usize,
+            0,
+        );
+    }
+}
+fn watch(id: &str, len: u64, stream: Box<dyn Read + Send>) -> Box<dyn Read + Send> {
+    if !diagnostics() {
+        return stream;
+    }
+    Box::new(OutputWatch {
+        track: tag(id),
+        stream,
+        sent: 0,
+        expected: len,
+        last: std::time::Instant::now(),
+    })
+}
+
 pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Result<ResponseBox> {
     ensure!(c.local_flac(source) || queue::qobuz(source), "origin");
     if !head && !range.is_empty() {
         if let Some((x, y, n, stream)) = c.seek.lock().unwrap().take(id, range) {
-            return response(range, x, y, n, Box::new(stream.take(y - x + 1)));
+            return response(
+                range,
+                x,
+                y,
+                n,
+                watch(id, y - x + 1, Box::new(stream.take(y - x + 1))),
+            );
         }
     }
     let mut input = queue::input(c, id, source, head)?;
     let mut b = [0u8; 42];
     input.read_exact(&mut b)?;
-    let (rate, size) = info(&b)?;
+    let (rate, size) = info(&b).inspect_err(|_| event(tag(id), "invalid_flac", 0, 0))?;
+    event(tag(id), "source_rate", rate as usize, 0);
     if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
         ensure!(rate <= 96000, "comparison rates only");
     }
@@ -302,7 +363,13 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
         );
         Box::new(bytes.take(len))
     };
-    response(range, x, y, n, stream)
+    response(
+        range,
+        x,
+        y,
+        n,
+        if head { stream } else { watch(id, len, stream) },
+    )
 }
 fn response(
     range: &str,
