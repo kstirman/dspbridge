@@ -26,6 +26,11 @@ pub(super) struct Job {
     pub key: String,
 }
 
+// Use the playback constructor so startup and playback enforce the same format.
+pub(super) fn check(profile: &str, rate: u32) -> Result<()> {
+    Engine::new(profile, rate).map(drop)
+}
+
 struct Engine {
     profile: String,
     rate: u32,

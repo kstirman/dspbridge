@@ -24,6 +24,8 @@ make profiles
 
 The default build produces `rust/target/release/dspbridge-rust` with embedded CamillaDSP. Tests exercise both implementations without starting a real renderer. Generate the six unity profiles once in a fresh checkout. Skip `make profiles` if they already exist. It refuses to overwrite files.
 
+Run `make check-profiles` to validate the unity set without contacting a renderer. For generated comparison profiles use `PROFILE=fir make check-profiles` or `PROFILE=flat make check-profiles`. See [album endurance testing](rust/README.md#album-endurance-test) for an optional offline check.
+
 ## Run
 
 Use a trusted private IPv4 /24. Transport and volume controls are unauthenticated. Keep the listener off public interfaces. The physical renderer must be able to reach the controller for event delivery. Check the [renderer requirements](rust/README.md#scope) first.
@@ -41,7 +43,7 @@ PROFILE=unity make run
 
 Select **DSPBridge Rust** in one controller. Start at low volume with a familiar local track. Check the renderer’s sample rate, seek in both directions and queue two adjacent tracks. In JPLAY enable Gapless separately for each output. Test streamed music separately.
 
-`make run` uses the embedded engine in the foreground. For a direct binary launch from the profile directory set `DSP_ENGINE=embedded`. With that variable unset the binary expects an external CamillaDSP executable. See [engine options and licensing](rust/README.md#embedded-camilladsp-and-external-processing).
+`make run` uses the embedded engine in the foreground. For processed playback it loads and validates every rate in the selected profile before discovery. A missing or incompatible file stops startup. Keep the full profile set available. For a direct binary launch from the profile directory set `DSP_ENGINE=embedded`. With that variable unset the binary expects an external CamillaDSP executable. See [engine options and licensing](rust/README.md#embedded-camilladsp-and-external-processing).
 
 ## Comparison and rollback
 

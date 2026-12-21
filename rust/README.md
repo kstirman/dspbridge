@@ -32,6 +32,18 @@ Set LISTEN to the host LAN IPv4 address and an unused port, RENDERER to the targ
 
 For a separate URI passthrough trial, set BYPASS=1 before launch. That forwards original URIs to the target without the local FLAC restriction or any DSP. Leave it unset for processing. Compare identical local sources and equal volume. Verify target format, event delivery and track boundaries on the actual system. Synthetic checks alone cannot establish audible quality or compatibility with a particular player.
 
+## Profile checks
+
+The root `make run` enables `CHECK_PROFILES=1` for embedded playback. Direct launches can opt in with the same variable. URI bypass skips startup validation. To check files without starting a server, run the embedded binary with `--check-profiles` from the profile directory. It builds and drops each processing pipeline using the playback constructor. Unity requires all six profiles. Flat and FIR require 44.1, 48, 88.2 and 96 kHz. Checks cover the selected set only and cannot establish channel assignment, filter suitability or acoustic safety. Keep files unchanged until the process exits.
+
+## Album endurance test
+
+On little-endian Linux, set `CAMILLA` to an absolute CamillaDSP 2.0.1 executable path for the independent reference. Install FFmpeg and use Python 3.10 or later. From the repository root run `make endurance` or `make endurance CYCLES=250`. This uses temporary synthetic profiles, a loopback source and a mock renderer on ports 19013 and 19014. Run separately from other tests using those ports.
+
+Each cycle plays 12 pairs of short stereo FLAC fixtures through one embedded FIR worker process. Each pair joins a 16-bit and a 24-bit track at one rate. The next pair changes rate. A final pair closes the cycle so every directed rate change is exercised. The default 10 cycles render 242 tracks. The test checks WAV format and exact PCM against a continuous reference per pair, rotates 96 URLs through the mapping table and checks recovery after a malformed source. It also tests three broken profile sets in scratch space.
+
+Read the periodic RSS, file descriptor and thread samples as diagnostics. They are snapshots, not peak values or proof of leak freedom. The accelerated run checks the bridge output. It cannot measure real-time delivery, provider reliability, hardware switching or audible gaps.
+
 ## JPLAY, Qobuz and gapless queues
 
 The controller signs into Qobuz and supplies time-limited FLAC links through UPnP. The bridge accepts the delivery hosts listed in src/queue.rs, fetches over HTTPS with certificate verification and does not follow redirects. It retains up to 64 source mappings in memory and sends opaque media links to the renderer. For up to two hours after each submission, SOAP replies to the submitting IPv4 address restore its Qobuz URI so the controller can recognize the current track and queue the next one. Other addresses receive the opaque link. Renderer event notifications go directly to the controller and may still contain opaque links. A peer IP is not authentication. Use a trusted network with a stable, distinct address per controller and no shared proxy, since controller SOAP is cleartext. An expired URL, a new CDN, a local controller relay or a non-FLAC stream may require a fresh selection or a different route. This is separate from Qobuz Connect.

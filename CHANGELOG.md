@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## Native-rate startup checks and album endurance
+
+`make run` now validates the selected embedded profile set before discovery. This adds startup work and requires complete rate coverage for processed playback. Direct binary launches retain their prior behavior unless explicitly enabled. Use `make check-profiles` for offline validation and [make endurance](rust/README.md#album-endurance-test) for repeatable mixed-rate regression testing.
+
 ## Rust as the primary implementation
 
 The repository now builds and runs Rust with embedded CamillaDSP through Make. Existing Cargo feature defaults, DSP profiles and installed services are unchanged. The [original ConvoProxy integration](ORIGINAL.md) stays available for comparisons and rollback.

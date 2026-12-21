@@ -58,6 +58,22 @@ fn interval(r: &str, n: u64) -> Result<(u64, u64)> {
 }
 #[cfg(feature = "embedded")]
 mod embedded;
+
+#[cfg(feature = "embedded")]
+pub(crate) fn check_profiles() -> Result<()> {
+    let profile = env::var("PROFILE").unwrap_or_else(|_| "unity".into());
+    let rates: &[u32] = match profile.as_str() {
+        "unity" => &[44100, 48000, 88200, 96000, 176400, 192000],
+        "flat" | "fir" => &[44100, 48000, 88200, 96000],
+        _ => anyhow::bail!("expected PROFILE=unity, flat or fir"),
+    };
+    for &rate in rates {
+        embedded::check(&profile, rate)
+            .with_context(|| format!("check {profile}-{rate}.yml and its filter files"))?;
+    }
+    eprintln!("Validated {} {profile} profiles", rates.len());
+    Ok(())
+}
 pub(crate) mod seek;
 
 struct Pipe(Child);

@@ -94,6 +94,22 @@ fn agent() -> ureq::Agent {
         .build()
 }
 fn main() -> Result<()> {
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--check-profiles") {
+        #[cfg(feature = "embedded")]
+        return audio::check_profiles();
+        #[cfg(not(feature = "embedded"))]
+        anyhow::bail!("profile checks require the embedded feature");
+    }
+    #[cfg(feature = "embedded")]
+    if env::var("CHECK_PROFILES").as_deref() == Ok("1")
+        && env::var("BYPASS").as_deref() != Ok("1")
+    {
+        ensure!(
+            matches!(env::var("DSP_ENGINE").as_deref(), Ok("embedded" | "oneshot")),
+            "profile checks require an embedded engine"
+        );
+        audio::check_profiles()?;
+    }
     let addr: SocketAddrV4 = env::var("LISTEN")?.parse()?;
     let target: SocketAddrV4 = env::var("RENDERER")?.parse()?;
     let uuid = env::var("BRIDGE_UUID")?;

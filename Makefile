@@ -3,7 +3,7 @@ CARGO ?= cargo
 PYTHON ?= python3
 RUST_FLAGS := --locked --release --features embedded
 
-.PHONY: build test test-rust test-original profiles run
+.PHONY: build test test-rust test-original profiles run check-profiles endurance
 
 build:
 	cd rust && $(CARGO) build $(RUST_FLAGS)
@@ -21,4 +21,10 @@ profiles:
 	cd rust && $(PYTHON) -B profiles.py
 
 run:
-	cd rust && DSP_ENGINE=embedded $(CARGO) run $(RUST_FLAGS)
+	cd rust && CHECK_PROFILES=1 DSP_ENGINE=embedded $(CARGO) run $(RUST_FLAGS)
+
+check-profiles:
+	cd rust && $(CARGO) run $(RUST_FLAGS) -- --check-profiles
+
+endurance: build
+	cd rust && $(PYTHON) -B endurance.py
