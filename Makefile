@@ -28,3 +28,7 @@ check-profiles:
 
 endurance: build
 	cd rust && $(PYTHON) -B endurance.py
+
+.PHONY: optimized
+optimized:
+	cd rust && CARGO="$(CARGO)" $(PYTHON) -B optimized.py

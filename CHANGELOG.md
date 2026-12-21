@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## Optional mixer reuse and targeted SIMD
+
+[make optimized](rust/README.md#optional-pooled-mixer-and-simd) builds a separate embedded renderer with per-mixer stereo buffer reuse and runtime AVX2 normalization. Adds sample, tail, buffer identity and metadata tests. In 30-second synthetic stereo FIR trials at 44.1 and 96 kHz the prototype reduced worker allocation volume with overlapping CPU ranges. The extra pair trades retained memory for fewer temporary allocations. Compare locally before switching. Mac unit tests use the system UUID tool because Linux procfs is unavailable.
+
 ## Adaptive playback trial
 
 [Opt-in rolling FLAC buffering and diagnostics](rust/README.md#adaptive-buffering-and-recovery) cover current and queued Qobuz tracks with bounded retries and checked range recovery. Fixed prefetch readers share compressed bytes and FIR priming borrows the preceding history. The standard build remains portable. Use the loopback tests to check output before timing alternative CPU targets.

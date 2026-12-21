@@ -4,6 +4,16 @@
 
 This Linux renderer adapts Michael Glad’s ConvoProxy 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Rust needs no ConvoProxy installation or service. Obtain CamillaDSP separately for external processing and reference tests. FFmpeg is used by the test and profile tools only. The existing service is independent.
 
+## Optional pooled mixer and SIMD
+
+Run `make optimized` from the repository root with Python 3.10+ and the usual embedded build dependencies. This tests and builds `rust/target/optimized/dspbridge-rust` separately. To try it, use that executable with `DSP_ENGINE=embedded` and your existing profile settings. Restore the standard executable under `rust/target/release` to undo. The ordinary build and service template remain unchanged.
+
+The builder uses Cargo metadata to locate the locked CamillaDSP revision. It applies the stereo mixer change in a disposable copy, preserving the cached source and the repository lockfile. Each eligible mixer keeps a spare pair of channel buffers (128 KiB at 8,192 frames). It clears them on each use and preserves source order and gain calculations. Other layouts use the original mixer. The modified CamillaDSP source remains subject to its upstream GPL license. Review the upstream license and retain corresponding source when distributing builds.
+
+The S32 normalization loop uses runtime AVX2 detection on x86-64. Other CPUs take the portable path. For SIMD alone, build with `cargo build --locked --release --features embedded,simd` in the rust directory. Audio rates, filters, buffering policy and output format are unchanged.
+
+For a comparison, run `bench_profiles.py` in an empty scratch directory and use `bench.py` with absolute executable paths and `--binary before=... --binary optimized=... --engine before=embedded --engine optimized=embedded --seconds 30 --repeats 5`. Compare PCM hashes and CPU ranges before choosing a build. Repeat after CPU, compiler or dependency changes. Reduced allocation activity alone does not demonstrate lower CPU time or prevent source interruptions.
+
 ## Scope
 
 Use a trusted isolated IPv4 /24. The controller interface accepts unauthenticated transport and volume commands from that subnet. It forwards event subscriptions directly to the target, which must be able to reach the subscribing controller. Media GET and HEAD are restricted to the host and renderer. Keep the listening socket off public interfaces. Only one controller or renderer route should drive the physical output at a time.

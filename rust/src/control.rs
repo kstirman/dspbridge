@@ -134,6 +134,13 @@ fn tagged(
         entry.issued = std::time::Instant::now();
         entry.link.clone()
     } else {
+        #[cfg(all(test, target_os = "macos"))]
+        let id = {
+            let uuid = std::process::Command::new("/usr/bin/uuidgen").output()?;
+            ensure!(uuid.status.success(), "test UUID unavailable");
+            String::from_utf8(uuid.stdout)?.to_lowercase()
+        };
+        #[cfg(not(all(test, target_os = "macos")))]
         let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
         let u = format!("{}{}.wav", prefix, id.trim());
         if map.len() >= 64 {

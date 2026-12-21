@@ -131,6 +131,45 @@ fn pack(audio: &AudioChunk, dst: &mut [u8]) {
     }
 }
 
+// Keep target-specific instructions inside this leaf. Other hosts use the
+// normal portable loop even when running the optimized build.
+fn convert(dst: &mut [f64], src: &[i32]) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: the runtime guard checks CPU and OS vector support.
+        return unsafe { convert_avx2(dst, src) };
+    }
+    convert_portable(dst, src);
+}
+
+#[inline(always)]
+fn convert_portable(dst: &mut [f64], src: &[i32]) {
+    for (d, &v) in dst.iter_mut().zip(src) {
+        *d = normalized(v);
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn convert_avx2(dst: &mut [f64], src: &[i32]) {
+    convert_portable(dst, src);
+}
+
+#[test]
+fn normalization_matches_portable() {
+    let mut src = vec![i32::MIN, i32::MAX, -1, 0, 1];
+    src.extend((0..CHUNK as i32).map(|i| i.wrapping_mul(341125751)));
+    for n in [0, 1, 3, 4, 7, 8, 15, CHUNK, src.len()] {
+        let mut dst = vec![42.0; n + 2];
+        convert(&mut dst[1..=n], &src[..n]);
+        assert_eq!(dst[0], 42.0);
+        assert_eq!(dst[n + 1], 42.0);
+        for (d, &v) in dst[1..=n].iter().zip(&src) {
+            assert_eq!(d.to_bits(), normalized(v).to_bits());
+        }
+    }
+}
+
 type Request = (Job, Output);
 
 fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
@@ -178,12 +217,7 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
         while offset < left.len() {
             let n = (left.len() - offset).min(CHUNK - filled);
             for (plane, src) in planes.iter_mut().zip([left, right]) {
-                for (dst, &sample) in plane[filled..filled + n]
-                    .iter_mut()
-                    .zip(&src[offset..offset + n])
-                {
-                    *dst = normalized(sample);
-                }
+                convert(&mut plane[filled..filled + n], &src[offset..offset + n]);
             }
             filled += n;
             offset += n;
