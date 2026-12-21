@@ -22,6 +22,7 @@ pub(super) struct Job {
     pub frames: u32,
     pub stride: u32,
     pub discard: usize,
+    pub completion: Option<queue::fir::Render>,
     pub previous: Option<Arc<Vec<u8>>>,
     pub history: Arc<Mutex<queue::Queue>>,
     pub key: String,
@@ -182,6 +183,7 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
         mut discard,
         input,
         previous,
+        completion,
         history,
         key,
     } = job;
@@ -292,7 +294,11 @@ fn process(job: Job, out: Output, cache: &mut Option<Engine>) -> Result<()> {
             planes = audio.waveforms;
             if remaining == 0 {
                 if let Some(ring) = tail.take() {
-                    history.lock().unwrap().save(key.clone(), rate, ring);
+                    if let Some(render) = &completion {
+                        render.publish(ring);
+                    } else {
+                        history.lock().unwrap().save(key.clone(), rate, ring);
+                    }
                 }
             }
             out.blocks
@@ -365,7 +371,14 @@ impl Read for Audio {
     }
 }
 pub(super) fn render(job: Job, persistent: bool) -> Result<Box<dyn Read + Send>> {
-    let (tx, blocks) = sync_channel(2);
+    // Bound queued output while letting the worker finish before the
+    // current HTTP consumer drains the final few seconds.
+    let depth = if job.completion.is_some() {
+        (4 << 20) / OUTPUT
+    } else {
+        2
+    };
+    let (tx, blocks) = sync_channel(depth);
     let (recycle, recycled) = sync_channel(4);
     dispatch(
         (

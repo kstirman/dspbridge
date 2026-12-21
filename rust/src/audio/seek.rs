@@ -84,13 +84,12 @@ fn render(
     let size = frames * stride;
     let skip = sec * rate as u64 * stride as u64;
     ensure!(skip < size as u64, "past end");
-    let previous = c.queue.lock().unwrap().prior(&id, rate);
     let discard = (skip / stride as u64) as usize / BLOCK_FRAMES * BLOCK_FRAMES;
     let partial = skip - discard as u64 * stride as u64;
     let mut stream = pipeline(
         c,
         &id,
-        previous,
+        true,
         Cursor::new(b).chain(input),
         rate,
         frames,

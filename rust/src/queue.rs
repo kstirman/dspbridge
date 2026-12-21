@@ -3,6 +3,8 @@ use super::*;
 use std::{io::Cursor, time::Instant};
 mod adaptive;
 mod album;
+#[cfg(feature = "embedded")]
+pub(crate) mod fir;
 
 #[derive(Clone)]
 struct SharedPrefix(Arc<Vec<u8>>);
@@ -15,6 +17,8 @@ type Input = Box<dyn Read + Send>;
 const PREFIX: usize = 512 * 1024;
 #[derive(Default)]
 pub struct Queue {
+    #[cfg(feature = "embedded")]
+    fir: fir::Handoff,
     current: String,
     next: String,
     previous: String,
@@ -25,6 +29,8 @@ pub struct Queue {
 }
 impl Queue {
     pub fn stop_prefetch(&mut self) {
+        #[cfg(feature = "embedded")]
+        self.fir.invalidate(true);
         self.window = None;
         self.album = None;
     }
@@ -35,6 +41,10 @@ impl Queue {
         )
     }
     pub fn select(&mut self, id: &str, next: bool) {
+        #[cfg(feature = "embedded")]
+        if !next || self.next != id {
+            self.fir.invalidate(!next);
+        }
         if !next {
             self.current = id.to_owned();
             self.next.clear();

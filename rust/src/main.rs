@@ -228,7 +228,13 @@ fn main() -> Result<()> {
                         0,
                     );
                 }
-                let response = handle(&c, &mut r).unwrap_or_else(|_| Response::empty(502).boxed());
+                let response = handle(&c, &mut r).unwrap_or_else(|error| {
+                    if error.is::<audio::HistoryUnavailable>() {
+                        Response::empty(503).with_header(h("Retry-After", "1")).boxed()
+                    } else {
+                        Response::empty(502).boxed()
+                    }
+                });
                 let status = response.status_code().0 as usize;
                 if trace {
                     event(track, "response_ready", status, start.elapsed().as_millis());

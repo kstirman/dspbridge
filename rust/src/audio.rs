@@ -179,10 +179,19 @@ fn remember(ring: &mut [u8], pos: &mut usize, data: &[u8]) {
     *pos = (*pos + n) % ring.len();
 }
 
+#[derive(Debug)]
+pub(super) struct HistoryUnavailable;
+impl std::fmt::Display for HistoryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FIR history unavailable")
+    }
+}
+impl std::error::Error for HistoryUnavailable {}
+
 fn pipeline(
     c: &Config,
     id: &str,
-    previous: Option<Arc<Vec<u8>>>,
+    seek: bool,
     input: impl Read + Send + 'static,
     rate: u32,
     frames: u32,
@@ -196,9 +205,28 @@ fn pipeline(
     );
     let conf = format!("{profile}-{rate}.yml");
     ensure!(fs::metadata(&conf)?.is_file(), "missing profile");
+    let prior = || {
+        let mut q = c.queue.lock().unwrap();
+        if seek {
+            q.prior(id, rate)
+        } else {
+            q.start(id, rate)
+        }
+    };
     #[cfg(feature = "embedded")]
     if let Ok(engine) = env::var("DSP_ENGINE") {
         if engine == "embedded" || engine == "oneshot" {
+            let (previous, completion) = if profile == "fir"
+                && engine == "embedded"
+                && env::var("FIR_HANDOFF").as_deref() == Ok("1")
+            {
+                let (history, render) =
+                    queue::fir::begin(&c.queue, id, rate, seek, Duration::from_secs(2))
+                        .ok_or(HistoryUnavailable)?;
+                (history, Some(render))
+            } else {
+                (prior(), None)
+            };
             return embedded::render(
                 embedded::Job {
                     input: Box::new(input),
@@ -208,6 +236,7 @@ fn pipeline(
                     stride,
                     discard,
                     previous,
+                    completion,
                     history: c.queue.clone(),
                     key: id.to_owned(),
                 },
@@ -215,6 +244,7 @@ fn pipeline(
             );
         }
     }
+    let previous = prior();
     ensure!(stride == 6, "external engine requires S24");
     ensure!(discard == 0, "embedded seek required");
     let mut p = Pipe(
@@ -360,11 +390,10 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
     let stream: Box<dyn Read + Send> = if head {
         Box::new(std::io::empty())
     } else {
-        let previous = c.queue.lock().unwrap().start(id, rate);
         let mut bytes = Cursor::new(header(rate, size, stride)).chain(pipeline(
             c,
             id,
-            previous,
+            false,
             Cursor::new(b).chain(input),
             rate,
             frames,
