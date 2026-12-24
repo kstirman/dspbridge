@@ -2,7 +2,7 @@
 
 DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream by default. Unity can preserve 16-bit input depth. Your usual direct output stays available.
 
-**[Choosing a player](#choosing-a-player)** · [Design and measured performance](PERFORMANCE.md) · [Rust guide](rust/README.md) · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
+**[Choosing a player](#choosing-a-player)** · [Design and measured performance](PERFORMANCE.md) · [Qualification suite](QUALIFICATION.md) · [Rust guide](rust/README.md) · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
 
 | Output | Audio path |
 |---|---|

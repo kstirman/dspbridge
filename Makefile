@@ -10,9 +10,8 @@ build:
 
 test: test-rust test-original
 
-test-rust:
+test-rust: test-qualification
 	cd rust && $(CARGO) test $(RUST_FLAGS)
-	cd rust && $(PYTHON) -B -m unittest test_bench
 
 test-original:
 	$(PYTHON) -B -m unittest test_convostreamer test_faststart
@@ -43,3 +42,14 @@ test-unity: unity-optimized
 .PHONY: test-settings
 test-settings: build
 	DSPBRIDGE_BIN=rust/target/release/dspbridge-rust $(PYTHON) -B rust/test_settings.py
+
+# All qualification work uses a disposable loopback workspace.
+MODE ?= quick
+RESULTS ?= $(CURDIR)/qualification-results/$(MODE)-$(shell date +%Y%m%d-%H%M%S)
+HOURS ?= 8
+.PHONY: qualify test-qualification
+test-qualification:
+	cd rust && $(PYTHON) -B -m unittest test_bench test_qualify
+
+qualify: build test-qualification
+	$(PYTHON) -B rust/qualify.py "$(MODE)" --hours "$(HOURS)" --output "$(RESULTS)" $(if $(PREVIOUS),--previous "$(PREVIOUS)") $(if $(ENCODER),--encoder "$(ENCODER)")

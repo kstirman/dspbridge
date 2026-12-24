@@ -5,14 +5,14 @@ import random
 import runpy
 import sys
 
-from comparison import profiles
+from comparison import RATES, profiles
 
 
-def prepare():
+def prepare(rates=(44100, 96000)):
     if sys.byteorder != 'little':
         raise ValueError('little-endian required')
     runpy.run_path(str(Path(__file__).with_name('profiles.py')))
-    for rate in (44100, 96000):
+    for rate in rates:
         rng = random.Random(rate)
         taps = [array('d', [.8]+[rng.uniform(-1e-5,1e-5) for _ in range(65535)])
                 for _ in range(2)]
@@ -28,4 +28,4 @@ def prepare():
 
 
 if __name__ == '__main__':
-    prepare()
+    prepare(RATES if sys.argv[1:] == ["--all-rates"] else (44100, 96000))

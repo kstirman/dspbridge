@@ -1,6 +1,7 @@
 """Accelerated album regression, using synthetic tracks and loopback only."""
 from array import array
 import hashlib
+import itertools
 import os
 from pathlib import Path
 import random
@@ -81,7 +82,7 @@ def sample(pid):
     return rss, len(list((proc/'fd').iterdir())), len(list((proc/'task').iterdir()))
 
 
-def exercise(server, cases, cycles):
+def exercise(server, cases, cycles, duration=0):
     env = dict(os.environ, SOURCE_PORT='19014', LISTEN=BASE[7:], PROFILE='fir',
                RENDERER='127.0.0.1:19014', RENDERER_UDN='fixture', FRAME_SIGNAL='1',
                BRIDGE_UUID=str(uuid.uuid4()), BYPASS='0', DSP_ENGINE='embedded',
@@ -104,7 +105,11 @@ def exercise(server, cases, cycles):
             previous = None
             changes = set()
             start = time.monotonic()
-            for index in range(cycles * len(ORDER) + 1):
+            # Keep one process alive throughout a timed soak. Finish the last
+            # album and at least one full set of directed rate changes.
+            for index in itertools.count():
+                if index > cycles * len(ORDER) and time.monotonic() - start >= duration:
+                    break
                 rate = RATES[ORDER[index % len(ORDER)]]
                 if previous is not None:
                     changes.add((previous, rate))
@@ -121,6 +126,11 @@ def exercise(server, cases, cycles):
                     assert struct.unpack_from('<I', wav, 40)[0] == len(wav)-44
                     assert hashlib.sha256(wav[44:]).digest() == expected, (count, rate)
                     count += 1
+                    if duration:
+                        # Pace requests by the verified sample count. HTTP itself
+                        # still runs at loopback speed.
+                        play_until = time.monotonic() + (len(wav)-44)/(rate*6)
+                        time.sleep(max(0, play_until - time.monotonic()))
                 if index % len(ORDER) == 0:
                     print('tracks', count, 'RSS_KiB/fds/threads', sample(child.pid), flush=True)
             assert changes == {(a, b) for a in RATES for b in RATES if a != b}
@@ -142,6 +152,6 @@ if __name__ == '__main__':
         with ThreadingHTTPServer(('127.0.0.1', 19014), Tracks) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                exercise(server, cases, cycles)
+                exercise(server, cases, cycles, int(os.environ.get("SOAK_SECONDS", "0")))
             finally:
                 server.shutdown()

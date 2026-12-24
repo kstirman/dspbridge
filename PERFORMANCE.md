@@ -8,6 +8,8 @@ We wanted room correction with a familiar UPnP player, native sample rates and a
 
 These are December 2026 measurements on one Linux system. The comparison builds are identified below. The current implementation includes later changes. We have no matched end-to-end figure yet for that exact combination.
 
+Run the [qualification suite](QUALIFICATION.md) to compare two local builds, reproduce the synthetic checks and collect private measurements on a supervised system.
+
 ## From a wrapper to a single process
 
 The [original integration](ORIGINAL.md) wrapped Michael Glad’s [ConvoProxy and ConvoStreamer](https://convoproxy.net/) with a Linux user service, storage and identity checks, and a readiness probe. ConvoStreamer exposed the virtual renderer. ConvoProxy supplied the audio engine. We kept the physical renderer selectable for direct playback and the original integration available for rollback.

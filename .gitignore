@@ -9,3 +9,5 @@ dspbridge.service
 /dspbridge.toml
 /filters/
 /history/
+
+/qualification-results/
