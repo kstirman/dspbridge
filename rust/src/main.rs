@@ -1,6 +1,7 @@
 mod audio;
 mod control;
 mod discovery;
+mod platform;
 mod queue;
 #[cfg(feature = "embedded")]
 mod settings;

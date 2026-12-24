@@ -178,7 +178,7 @@ impl Selection {
                 });
             }
         }
-        let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+        let uuid = crate::platform::playback_id!()?;
         let link = format!("http://{}/audio/{}{}.wav", c.addr, label, uuid.trim());
         control::transform(doc, &source, &link, true)?;
         Ok(Self {

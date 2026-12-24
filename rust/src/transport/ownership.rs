@@ -52,7 +52,7 @@ impl Ownership {
         );
         Ok(Self {
             ports,
-            stamp: std::fs::read_to_string("/proc/sys/kernel/random/uuid")?,
+            stamp: crate::platform::playback_id!()?,
             last: Default::default(),
         })
     }

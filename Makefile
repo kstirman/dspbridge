@@ -53,3 +53,7 @@ test-qualification:
 
 qualify: build test-qualification
 	$(PYTHON) -B rust/qualify.py "$(MODE)" --hours "$(HOURS)" --output "$(RESULTS)" $(if $(PREVIOUS),--previous "$(PREVIOUS)") $(if $(ENCODER),--encoder "$(ENCODER)")
+
+.PHONY: mac
+mac:
+	bash macos/build.sh

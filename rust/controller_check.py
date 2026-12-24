@@ -1,9 +1,10 @@
-"""Black-box WAV and controller checks for an embedded Linux DSPBridge.
+"""Black-box WAV and controller checks for an embedded DSPBridge.
 
 Run python3 -B controller_check.py /path/to/dspbridge-rust /path/to/rust.
 The sockets are loopback-only, data are arithmetic markers, and no audio is played.
 """
 import argparse
+import errno
 from array import array
 from contextlib import contextmanager, ExitStack
 from http.client import HTTPConnection
@@ -164,6 +165,20 @@ def listener(wav=None):
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+def has_second_peer():
+    # Darwin normally assigns only 127.0.0.1. Never change host networking.
+    if sys.platform == 'darwin':
+        with socket.socket() as probe:
+            try:
+                probe.bind(('127.0.0.2', 0))
+            except OSError as exc:
+                if exc.errno != errno.EADDRNOTAVAIL:
+                    raise
+                print('SKIP second loopback IP unavailable on this Mac', flush=True)
+                return False
+    return True
 
 
 def exchange(url, method='GET', headers=None, body=None, expected=200, peer=HOST):
@@ -443,10 +458,13 @@ def probes(bridge, renderer, source):
             unchanged(renderer, lambda: select(bridge, uri, expected=DENIED, metadata=metadata), case)
         except AssertionError as error:
             raise AssertionError(f'{case}: {error}') from error
-    for agent, peer in [(None, HOST), ('Other/test', HOST), ('Linux/test UPnP/1.0 libupnp/1.2.3', HOST), (JPLAY, HOST), (STUDIO, '127.0.0.2')]:
+    clients = [(None, HOST), ('Other/test', HOST), ('Linux/test UPnP/1.0 libupnp/1.2.3', HOST), (JPLAY, HOST)]
+    if has_second_peer():
+        clients.append((STUDIO, '127.0.0.2'))
+    for agent, peer in clients:
         unchanged(renderer, lambda: select(bridge, valid, agent, expected=DENIED, peer=peer),
                   f'wrong application or peer {agent} {peer}')
-    print('PASS', len(cases), 'probe, origin and DIDL rejections and 5 foreign clients', flush=True)
+    print('PASS', len(cases), 'probe, origin and DIDL rejections and', len(clients), 'foreign clients', flush=True)
 
 
 def stale(bridge, renderer, agent, uri):
@@ -466,7 +484,10 @@ def discovery(bridge, renderer):
     before = list(renderer.actions)
     cm = 'urn:schemas-upnp-org:service:ConnectionManager:1'
     body = envelope('GetProtocolInfo', {}).replace(AV.encode(), cm.encode())
-    for peer, client in ((HOST, STUDIO), (HOST, None), ('127.0.0.2', JPLAY)):
+    clients = [(HOST, STUDIO), (HOST, None), (HOST, JPLAY)]
+    if has_second_peer():
+        clients.append(('127.0.0.2', JPLAY))
+    for peer, client in clients:
         headers = {'SOAPAction': f'"{cm}#GetProtocolInfo"', 'Content-Type': 'text/xml'}
         if client:
             headers['User-Agent'] = client

@@ -1,5 +1,8 @@
 //! Managed embedded pair. No settings polling or additional daemon.
 mod bank;
+#[cfg(target_os = "macos")]
+mod desktop;
+use crate::platform::uuid;
 use anyhow::{bail, ensure, Context, Result};
 use bank::Bank;
 use serde::{Deserialize, Serialize};
@@ -61,25 +64,6 @@ struct On {
     port: u16,
     uuid: String,
     handoff: bool,
-}
-
-fn uuid() -> Result<String> {
-    use ring::rand::{SecureRandom, SystemRandom};
-    let mut bytes = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("no entropy"))?;
-    bytes[6] = bytes[6] & 15 | 64;
-    bytes[8] = bytes[8] & 63 | 128;
-    let s: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &s[..8],
-        &s[8..12],
-        &s[12..16],
-        &s[16..20],
-        &s[20..]
-    ))
 }
 
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
@@ -211,17 +195,17 @@ impl Config {
         }
         let mut command = self.command(on)?;
         command.current_dir(dir);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             Err(command.exec().into())
         }
-        #[cfg(not(target_os = "linux"))]
-        anyhow::bail!("managed service requires Linux")
+        #[cfg(not(unix))]
+        anyhow::bail!("managed startup unavailable on this platform")
     }
 
     fn command(&self, on: bool) -> Result<Command> {
-        let mut command = Command::new("/proc/self/exe");
+        let mut command = Command::new(crate::platform::executable()?);
         let (name, port, id) = if on {
             (&self.on.name, self.on.port, &self.on.uuid)
         } else {
@@ -297,6 +281,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn running(c: &Config, on: bool) -> Result<()> {
     let (unit, id, port) = if on {
         (c.on.unit.as_str(), &c.on.uuid, c.on.port)
@@ -326,6 +311,24 @@ fn running(c: &Config, on: bool) -> Result<()> {
             "{unit} setting differs: {k:?}"
         );
     }
+    verify_output(c, port, id)?;
+    println!("{unit} PID {pid} {}", dir.display());
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running(c: &Config, on: bool) -> Result<()> {
+    let (name, port, id) = if on {
+        (&c.on.name, c.on.port, &c.on.uuid)
+    } else {
+        (&c.off.name, c.off.port, &c.off.uuid)
+    };
+    verify_output(c, port, id)?;
+    println!("{name} on port {port}: UPnP identity verified (endpoint only)");
+    Ok(())
+}
+
+fn verify_output(c: &Config, port: u16, id: &str) -> Result<()> {
     let xml = crate::agent()
         .get(&format!("http://{}:{port}/device.xml", c.listen_ip))
         .timeout(Duration::from_secs(1))
@@ -340,10 +343,10 @@ fn running(c: &Config, on: bool) -> Result<()> {
             == Some(format!("uuid:{id}").as_str()),
         "unexpected output"
     );
-    println!("{unit} PID {pid} {}", dir.display());
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn restart(c: &Config) -> Result<()> {
     ensure!(
         Command::new("systemctl")
@@ -363,6 +366,11 @@ fn restart(c: &Config) -> Result<()> {
 
 fn activate(mut c: Config, path: &Path, old: &str, bank: Bank, apply: bool) -> Result<()> {
     ensure!(c.active.as_ref() != Some(&bank), "already selected");
+    #[cfg(not(target_os = "linux"))]
+    ensure!(
+        !apply,
+        "--restart requires systemd. Save without --restart and restart the on output manually."
+    );
     if apply {
         running(&c, true).context("start the existing managed FIR service before --restart")?;
     }
@@ -375,6 +383,7 @@ fn activate(mut c: Config, path: &Path, old: &str, bank: Bank, apply: bool) -> R
     )?;
     ensure!(fs::read_to_string(path)? == old, "concurrent config change");
     save(path, toml::to_string_pretty(&c)?.as_bytes())?;
+    #[cfg(target_os = "linux")]
     if apply {
         if let Err(e) = restart(&c) {
             save(path, old.as_bytes()).context("restore config from history")?;
@@ -383,10 +392,22 @@ fn activate(mut c: Config, path: &Path, old: &str, bank: Bank, apply: bool) -> R
             })?;
             bail!("apply failed ({e}), restored previous service");
         }
-    } else {
+    }
+    if !apply {
         println!("Selection saved. Start or restart the on output to apply.");
     }
     Ok(())
+}
+
+fn management_lock() -> Result<fs::File> {
+    let f = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(".management.lock")?;
+    f.try_lock()
+        .context("another management command is active")?;
+    Ok(f)
 }
 
 pub fn cli() -> Result<()> {
@@ -413,18 +434,16 @@ pub fn cli() -> Result<()> {
         }
         env::set_current_dir(parent)?;
     }
+    #[cfg(target_os = "macos")]
+    if let ["desktop", args @ ..] = a.as_slice() {
+        let _guard = management_lock()?;
+        return desktop::cli(path, args);
+    }
     let _lock = if matches!(
         a.as_slice(),
         ["init", ..] | ["filters", "import" | "activate", ..] | ["rollback", ..]
     ) {
-        let f = fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(".management.lock")?;
-        f.try_lock()
-            .context("another management command is active")?;
-        Some(f)
+        Some(management_lock()?)
     } else {
         None
     };

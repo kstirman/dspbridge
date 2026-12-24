@@ -2,6 +2,10 @@
 
 ## 2026-12-24
 
+Add the [Mac preview](MACOS.md) with a universal SwiftUI setup app, opt-in per-user launchd jobs and the same embedded Rust engine. Synthetic tests cover endpoint identity, managed FLAC and WAV playback, filter import, controller changes and paired discovery on loopback. Intel is build-only. No live Mac player result yet.
+
+Compared to fc0b356, 43 named Linux functions in audio, queue, control, discovery and transport matched in optimized LLVM IR after normalizing metadata, attribute numbers and allocation labels. The same comparison matched 44 named functions for each pooled mixer build (embedded with simd, with and without large-blocks). Used optimized.prepare for pooled builds, Rust 1.101.0, x86_64-unknown-linux-musl, locked embedded release, one codegen unit and dynamic CRT. Management code changed. These static comparisons measure neither CPU nor latency on real hardware.
+
 Add optional [controller switching](rust/README.md#controller-switching) and bounded same-host Studio PCM input. Simulated paired-output tests cover WAV samples, ranges, filter history, stale commands and selection races. The Linux Studio 3.4.4 compatibility update checks the originating systemd service when libupnp omits the app name. Live discovery and playback passed. Queue transitions remain experimental. See the [client guide](README.md#choosing-a-player).
 
 Add [managed embedded playback](CONFIGURATION.md), versioned stereo FIR imports, offline validation, status and reversible activation in the Rust executable. The environment launch remains available. Bank validation regenerates and compares coefficients at startup in exchange for detecting drift before discovery. No new resident process. Synthetic CLI tests cover import, channel order, malformed input, integrity and rollback. No new audio performance claim.

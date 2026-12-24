@@ -1,6 +1,6 @@
 # DSPBridge
 
-DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream by default. Unity can preserve 16-bit input depth. Your usual direct output stays available.
+DSPBridge is a Rust UPnP renderer for Linux and [macOS (preview)](MACOS.md). Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream by default. Unity can preserve 16-bit input depth. Your usual direct output stays available.
 
 **[Choosing a player](#choosing-a-player)** · [Design and measured performance](PERFORMANCE.md) · [Qualification suite](QUALIFICATION.md) · [Rust guide](rust/README.md) · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
 
@@ -13,6 +13,8 @@ DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send st
 The Rust implementation runs without ConvoProxy. It supports queued tracks, seeking and optional stereo FIR correction. DSD and automatic fallback are unsupported. A controller such as JPLAY handles Qobuz sign-in. See [source and queue limits](rust/README.md#jplay-qobuz-and-gapless-queues).
 
 ## Choosing a player
+
+The live results below are for Linux. The Mac preview has synthetic coverage for both players. See [Mac setup and limitations](MACOS.md).
 
 **JPLAY with MinimServer is the best-tested starting point.** Choose MinimServer as the library and **DSPBridge Filters Off** or **DSPBridge Filters On** as the output. The foreground example calls its output **DSPBridge Rust**. Selecting the physical renderer directly skips DSPBridge.
 
@@ -48,7 +50,7 @@ In a matched 100-second JPLAY streaming test with stereo FIR, bridge CPU fell fr
 
 **[New installation and FIR management](CONFIGURATION.md)** · Start with a single TOML file, generated identities and optional user services. One embedded executable manages both outputs. Use the steps below for the environment-based workflow.
 
-Use Linux with current stable Rust (at least 1.89 for file locks) and Cargo, Make, Python 3, pkg-config and ALSA development files. Run these commands from the repository root as an unprivileged user.
+For Apple Silicon and Intel, see [Mac build and setup](MACOS.md). For Linux, use current stable Rust (at least 1.89 for file locks) and Cargo, Make, Python 3, pkg-config and ALSA development files. Run these commands from the repository root as an unprivileged user.
 
 ```sh
 make

@@ -143,14 +143,7 @@ fn tagged(
         entry.issued = std::time::Instant::now();
         entry.link.clone()
     } else {
-        #[cfg(all(test, target_os = "macos"))]
-        let id = {
-            let uuid = std::process::Command::new("/usr/bin/uuidgen").output()?;
-            ensure!(uuid.status.success(), "test UUID unavailable");
-            String::from_utf8(uuid.stdout)?.to_lowercase()
-        };
-        #[cfg(not(all(test, target_os = "macos")))]
-        let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+        let id = crate::platform::playback_id!()?;
         let u = format!("{}{}.wav", prefix, id.trim());
         if map.len() >= 64 {
             map.pop_front();
@@ -242,6 +235,7 @@ fn local_libupnp(agent: &str) -> bool {
         && parts.any(|v| v.to_ascii_lowercase().starts_with("libupnp/"))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn studio_socket(group: &str, rows: &str, client: SocketAddrV4, server: SocketAddrV4) -> bool {
     let Some(parent) = group
         .trim()
@@ -264,6 +258,13 @@ fn studio_socket(group: &str, rows: &str, client: SocketAddrV4, server: SocketAd
     })
 }
 
+// Never promote a generic client on hosts without a verified socket owner.
+#[cfg(not(target_os = "linux"))]
+fn studio_peer(_: &Config, _: u16) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn studio_peer(c: &Config, port: u16) -> bool {
     if port == 0 {
         return false;

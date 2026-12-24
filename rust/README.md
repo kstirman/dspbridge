@@ -2,7 +2,7 @@
 
 [Quick start](../README.md#installation) · [Original ConvoProxy integration](../ORIGINAL.md)
 
-This Linux renderer adapts Michael Glad’s [ConvoProxy](https://convoproxy.net/) 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Rust needs no ConvoProxy installation or service. Obtain CamillaDSP separately for external processing and reference tests. FFmpeg is used by the test and profile tools only. The existing service is independent.
+This renderer for Linux and [macOS preview](../MACOS.md) adapts Michael Glad’s [ConvoProxy](https://convoproxy.net/) 1072 current and next URI handling and DIDL resource mapping in ohproxy.go. See [the upstream notice](LICENSE-ConvoProxy). Rust needs no ConvoProxy installation or service. Obtain CamillaDSP separately for external processing and reference tests. FFmpeg is used by the test and profile tools only. The existing service is independent.
 
 ## Optional pooled mixer and SIMD
 
