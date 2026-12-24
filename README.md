@@ -7,7 +7,7 @@ DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send st
 | Output | Audio path |
 |---|---|
 | DSPBridge Rust | Local MinimServer or controller-supplied Qobuz FLAC → Symphonia → embedded CamillaDSP → renderer |
-| Original DSPBridge | ConvoProxy and ConvoStreamer → renderer |
+| Original DSPBridge | Michael Glad’s [ConvoProxy](https://convoproxy.net/) and ConvoStreamer → renderer |
 | Direct | Source → renderer |
 
 The Rust implementation runs without ConvoProxy. It supports queued tracks, seeking and optional stereo FIR correction. DSD and automatic fallback are unsupported. A controller such as JPLAY handles Qobuz sign-in. See [source and queue limits](rust/README.md#jplay-qobuz-and-gapless-queues).
@@ -38,7 +38,7 @@ With the optional [controller guard](rust/README.md#controller-switching), an ac
 
 ## Why the bridge runs upstream
 
-The original DSPBridge wrapped Michael Glad’s ConvoProxy and ConvoStreamer. We moved FLAC decoding and CamillaDSP into one Rust process to reduce server work while preserving the existing renderer and its native sample rates.
+The original DSPBridge wrapped Michael Glad’s [ConvoProxy](https://convoproxy.net/) and ConvoStreamer. We moved FLAC decoding and CamillaDSP into one Rust process to reduce server work while preserving the existing renderer and its native sample rates.
 
 In a matched 100-second JPLAY streaming test with stereo FIR, bridge CPU fell from 7.53% to 0.76% of one core and mean proportional memory from 118.85 to 15.43 MiB. Renderer CPU stayed at 0.36%. Compared with direct FLAC in a separate local test, sending PCM reduced renderer CPU while increasing network traffic.
 
@@ -91,4 +91,6 @@ The Makefile installs no services and changes no startup settings. Existing Conv
 
 ## Credits
 
-DSPBridge uses Symphonia and [CamillaDSP](https://github.com/HEnquist/camilladsp). Rust control and metadata handling adapt Michael Glad’s ConvoProxy work. See the [upstream notice](rust/LICENSE-ConvoProxy) and [DSPBridge license](LICENSE).
+Michael Glad created [ConvoProxy](https://convoproxy.net/) and ConvoStreamer. DSPBridge’s Rust implementation adapts his work on current and next track addresses and UPnP metadata. See the [ConvoProxy license notice](rust/LICENSE-ConvoProxy).
+
+DSPBridge uses Symphonia for FLAC decoding and [CamillaDSP](https://github.com/HEnquist/camilladsp) for audio processing. See the [DSPBridge license](LICENSE).
