@@ -6,7 +6,7 @@ use std::sync::Condvar;
 #[derive(Default)]
 pub(super) struct Handoff {
     changed: Arc<Condvar>,
-    waiting: bool,
+    waiting: Option<u64>,
     // Multiple byte-range readers may render the same selection.
     active: Vec<(String, u32, usize)>,
     epoch: u64,
@@ -67,34 +67,44 @@ pub(crate) fn begin(
     timeout: Duration,
 ) -> Option<(Option<Arc<Vec<u8>>>, Render)> {
     let mut q = queue.lock().unwrap();
+    if !q.accepts(id) {
+        return None;
+    }
     let selection = q.fir.selection;
     let predecessor = |q: &Queue| {
         id == q.next
             && id != q.previous
             && q.prior(id, rate).is_none()
-            && q.fir
+            && (q
+                .fir
                 .active
                 .iter()
                 .any(|(key, hz, _)| key == &q.previous && *hz == rate)
+                || (q.confirmed
+                    && !q.previous.is_empty()
+                    && !q.fir.active.iter().any(|(key, _, _)| key == &q.previous)))
     };
     if predecessor(&q) {
         // Reserve the remaining HTTP workers for playback and cancellation.
-        if q.fir.waiting {
+        if q.fir.waiting == Some(selection) {
             return None;
         }
         let changed = q.fir.changed.clone();
-        q.fir.waiting = true;
+        q.fir.waiting = Some(selection);
         let (mut guard, _) = changed
             .wait_timeout_while(q, timeout, |q| {
                 q.fir.selection == selection
                     && predecessor(q)
-                    && q.fir
+                    && !q
+                        .fir
                         .active
                         .iter()
-                        .any(|(key, hz, n)| key == &q.previous && *hz == rate && *n > 0)
+                        .any(|(key, hz, n)| key == &q.previous && *hz == rate && *n == 0)
             })
             .unwrap();
-        guard.fir.waiting = false;
+        if guard.fir.waiting == Some(selection) {
+            guard.fir.waiting = None;
+        }
         if guard.fir.selection != selection || predecessor(&guard) {
             return None;
         }
@@ -102,7 +112,7 @@ pub(crate) fn begin(
     }
     // A URI can return later in the same queue. Its old tail may include
     // samples from a different predecessor if the track is short.
-    if !seek && id == q.next && id != q.current {
+    if !q.confirmed && !seek && id == q.next && id != q.current {
         q.history.retain(|(key, _, _)| key != id);
     }
     let prior = if seek {
@@ -126,6 +136,7 @@ pub(crate) fn begin(
     } else {
         q.fir.active.push((id.into(), rate, 1));
     }
+    q.fir.changed.notify_all();
     Some((
         prior,
         Render {
@@ -157,7 +168,7 @@ mod tests {
         let copy = queue.clone();
         let handle = thread::spawn(move || begin(&copy, "b", RATE, false, LIMIT));
         let start = Instant::now();
-        while !queue.lock().unwrap().fir.waiting {
+        while queue.lock().unwrap().fir.waiting.is_none() {
             assert!(start.elapsed() < LIMIT);
             thread::yield_now();
         }
@@ -260,5 +271,55 @@ mod tests {
             .unwrap()
             .0
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod confirmed_tests {
+    use super::*;
+    const RATE: u32 = 44100;
+    fn open(q: &Arc<Mutex<Queue>>, id: &str) -> (Option<u8>, Render) {
+        let (history, r) = begin(q, id, RATE, false, Duration::ZERO).unwrap();
+        (history.map(|v| v[0]), r)
+    }
+    fn active() -> Arc<Mutex<Queue>> {
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let mut q = queue.lock().unwrap();
+        q.confirmed = true;
+        q.select("a", false);
+        q.select("b", true);
+        drop(q);
+        queue
+    }
+    #[test]
+    fn require_registered_predecessor_and_fresh_observation() {
+        let q = active();
+        assert!(begin(&q, "b", RATE, false, Duration::ZERO).is_none());
+        open(&q, "a").1.publish(vec![1]);
+        let (prev, b) = open(&q, "b");
+        assert_eq!(prev, Some(1));
+        assert!(!q.lock().unwrap().observe("other"));
+        assert_eq!(q.lock().unwrap().seek_source().0, "a");
+        q.lock().unwrap().select("c", true);
+        b.publish(vec![2]);
+        assert!(!q.lock().unwrap().accepts("b"));
+        assert_eq!(open(&q, "c").0, Some(1));
+    }
+    #[test]
+    fn confirmed_successor_and_parent_survive_replacements() {
+        let q = active();
+        open(&q, "a").1.publish(vec![1]);
+        open(&q, "b").1.publish(vec![2]);
+        assert!(q.lock().unwrap().observe("b"));
+        for id in ["c", "d", "e", "f", "g"] {
+            q.lock().unwrap().select(id, true);
+            let (prev, r) = open(&q, id);
+            assert_eq!(prev, Some(2));
+            r.publish(vec![3]);
+        }
+        assert_eq!(open(&q, "b").0, Some(1));
+        assert_eq!(q.lock().unwrap().seek_source().0, "b");
+        q.lock().unwrap().stop_prefetch();
+        assert_eq!(open(&q, "b").0, None);
     }
 }

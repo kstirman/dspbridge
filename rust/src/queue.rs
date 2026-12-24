@@ -19,6 +19,9 @@ const PREFIX: usize = 512 * 1024;
 pub struct Queue {
     #[cfg(feature = "embedded")]
     fir: fir::Handoff,
+    pub(crate) confirmed: bool,
+    // The current occurrence keeps its original predecessor for range reads.
+    current_parent: String,
     current: String,
     next: String,
     previous: String,
@@ -28,11 +31,48 @@ pub struct Queue {
     history: VecDeque<(String, u32, Arc<Vec<u8>>)>,
 }
 impl Queue {
+    pub fn accepts(&self, id: &str) -> bool {
+        !self.confirmed || (!id.is_empty() && (id == self.current || id == self.next))
+    }
+    // Reuse a freshly promoted occurrence if a retransmission arrives just
+    // after the boundary. The renderer suppresses Next equal to Current.
+    pub fn retry_target(&self) -> &str {
+        if self.next.is_empty() && !self.current_parent.is_empty() {
+            &self.current
+        } else {
+            &self.next
+        }
+    }
+    pub fn next(&self) -> &str {
+        &self.next
+    }
+    pub fn observe(&mut self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        if id == self.current {
+            return true;
+        }
+        if id != self.next {
+            return false;
+        }
+        self.current_parent = self.current.clone();
+        self.current = id.to_owned();
+        self.select("", true);
+        true
+    }
     pub fn stop_prefetch(&mut self) {
         #[cfg(feature = "embedded")]
         self.fir.invalidate(true);
         self.window = None;
         self.album = None;
+        if self.confirmed {
+            self.prefix = None;
+            self.next.clear();
+            self.current_parent.clear();
+            self.previous.clear();
+            self.history.clear();
+        }
     }
     pub fn seek_source(&self) -> (String, bool) {
         (
@@ -46,6 +86,7 @@ impl Queue {
             self.fir.invalidate(!next);
         }
         if !next {
+            self.current_parent.clear();
             self.current = id.to_owned();
             self.next.clear();
             self.previous.clear();
@@ -56,29 +97,43 @@ impl Queue {
         } else if self.next != id {
             self.next = id.to_owned();
             self.previous = self.current.clone();
+            if self.confirmed {
+                self.history.retain(|(k, _, _)| {
+                    k == &self.current || k == &self.current_parent || k == &self.next
+                });
+            }
             self.window = None;
             self.album = None;
             self.prefix = None;
         }
     }
     pub fn start(&mut self, id: &str, rate: u32) -> Option<Arc<Vec<u8>>> {
-        if id != self.next {
+        if !self.confirmed && id != self.next {
             return None;
         }
-        self.current = id.to_owned();
+        if !self.confirmed {
+            self.current = id.to_owned();
+        }
         self.prior(id, rate)
     }
     pub fn prior(&self, id: &str, rate: u32) -> Option<Arc<Vec<u8>>> {
-        if id != self.next {
+        let parent = if self.confirmed && id == self.current {
+            &self.current_parent
+        } else if id == self.next {
+            &self.previous
+        } else {
             return None;
-        }
+        };
         self.history
             .iter()
             .rev()
-            .find(|(k, r, _)| *k == self.previous && *r == rate)
+            .find(|(k, r, _)| k == parent && *r == rate)
             .map(|x| x.2.clone())
     }
     pub fn save(&mut self, id: String, rate: u32, bytes: Vec<u8>) {
+        if !self.accepts(&id) {
+            return;
+        }
         self.history.retain(|(k, _, _)| *k != id);
         self.history.push_back((id, rate, Arc::new(bytes)));
         while self.history.len() > 3 {
@@ -194,6 +249,12 @@ pub fn input(c: &Config, id: &str, source: &str, head: bool) -> Result<Input> {
     if adaptive::enabled(c, source) {
         let window = {
             let mut q = c.queue.lock().unwrap();
+            if q.window
+                .as_ref()
+                .is_some_and(|(t, w)| t.elapsed().as_secs() >= 120 || w.failed())
+            {
+                q.window = None;
+            }
             if q.next == id
                 && q.window
                     .as_ref()

@@ -1,6 +1,6 @@
 # DSPBridge
 
-DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream. Your usual direct output stays available.
+DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream by default. Unity can preserve 16-bit input depth. Your usual direct output stays available.
 
 **[Design and measured performance](PERFORMANCE.md)** · [Rust guide](rust/README.md) · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
 
@@ -22,7 +22,7 @@ In a matched 100-second JPLAY streaming test with stereo FIR, bridge CPU fell fr
 
 ## Installation
 
-Use Linux with stable Rust and Cargo, Make, Python 3, pkg-config and ALSA development files. Run these commands from the repository root as an unprivileged user.
+Use Linux with current stable Rust (at least 1.89 for file locks) and Cargo, Make, Python 3, pkg-config and ALSA development files. Run these commands from the repository root as an unprivileged user.
 
 ```sh
 make
@@ -52,6 +52,8 @@ PROFILE=unity make run
 Select **DSPBridge Rust** in one controller. Start at low volume with a familiar local track. Check the renderer’s sample rate, seek in both directions and queue two adjacent tracks. In JPLAY enable Gapless separately for each output. Test streamed music separately.
 
 `make run` uses the embedded engine in the foreground. For processed playback it loads and validates every rate in the selected profile before discovery. A missing or incompatible file stops startup. Keep the full profile set available. For a direct binary launch from the profile directory set `DSP_ENGINE=embedded`. With that variable unset the binary expects an external CamillaDSP executable. See [engine options and licensing](rust/README.md#embedded-camilladsp-and-external-processing).
+
+See [confirmed transport](rust/README.md#confirmed-transport) for optional queue replacement protection, shared renderer locking and local display integration.
 
 ## Comparison and rollback
 

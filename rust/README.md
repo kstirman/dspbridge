@@ -54,6 +54,30 @@ Each cycle plays 12 pairs of short stereo FLAC fixtures through one embedded FIR
 
 Read the periodic RSS, file descriptor and thread samples as diagnostics. They are snapshots, not peak values or proof of leak freedom. The accelerated run checks the bridge output. It cannot measure real-time delivery, provider reliability, hardware switching or audible gaps.
 
+## Confirmed transport
+
+Set `CONFIRM_TRANSPORT=1` for processed playback on Linux. Leave it unset to use the original queue behavior. This option requires a renderer that reports its actual track URI in GetPositionInfo or CurrentURI in GetMediaInfo. Start with a fresh selection. If multiple bridge processes feed one renderer, set `TRANSPORT_LOCK` to the same absolute file in a private, writable runtime directory for those processes. Use a separate file per renderer. The lock coordinates transport writes among participating processes. Use one controller and one route at a time. Direct control and other applications can still change the renderer independently.
+
+An early HTTP pull may prepare a track without promoting it to current. Before queuing a successor or seeking, the bridge checks the renderer directly. A new selection commits on successful transport status. After a transport error it checks for the exact submitted link without replaying the command. The controller can still receive an error. A rejected change preserves the previous selection. The current track retains its own FIR predecessor for repeated range reads. Stop cancels queued work and clears filter history. An explicit current selection always gets a fresh link. Repeated Next for the same controller and source reuses the pending link. Immediately after promotion with no other successor, it reuses the current link to respect renderer duplicate suppression. Use an explicit current selection for deliberate replay in that case.
+
+There is no background polling. Control and media use separate bounded worker pools. A new media request may wait up to two seconds for a selection to commit. URI setters have a 1.2-second reply deadline. A shared lock can wait three seconds. A busy listener or missing FIR history can return 503. Unknown positions and unconfirmed links fail closed. A renderer can still change state during a write or lose an accepted command internally. These checks cannot guarantee gapless output.
+
+With both `FRAME_SIGNAL=1` and confirmed transport enabled, a display on the same server can request `GET /local-source/<wav-basename>` for the exact opaque link it observed on the renderer. The peer must match the listener's own IPv4 address. Only an accepted current or queued local MinimServer FLAC can resolve. Responses omit query parameters and disable caching. Remote media and unknown links return 404. There is no listing or upstream fetch. Treat local paths as private. Keep the listener on a trusted network, allow only trusted local processes and never expose the endpoint through a forwarding proxy.
+
+### Offline transport checks
+
+Build with `make optimized`. On little-endian Linux with FFmpeg and Python 3.10 or later, run from the repository root.
+
+```sh
+for mode in 0 adaptive; do
+  for test in replacement concurrent identity; do
+    ALBUM_PREFETCH=$mode python3 -B rust/${test}_check.py rust/target/optimized/dspbridge-rust rust
+  done
+done
+```
+
+The loopback renderer uses synthetic sample markers, early pulls, replacement and promotion, canceled ranges, repeated links, lost or rejected writes and deliberately stalled requests. The FIR oracle compares separate tracks with joined input rendered through the same engine. Identity tests check native 16/24-bit Unity WAV payloads, ranges, local lookup and remote exclusion. No physical playback occurs.
+
 ## JPLAY, Qobuz and gapless queues
 
 The controller signs into Qobuz and supplies time-limited FLAC links through UPnP. The bridge accepts the delivery hosts listed in src/queue.rs, fetches over HTTPS with certificate verification and does not follow redirects. It retains up to 64 source mappings in memory and sends opaque media links to the renderer. For up to two hours after each submission, SOAP replies to the submitting IPv4 address restore its Qobuz URI so the controller can recognize the current track and queue the next one. Other addresses receive the opaque link. Renderer event notifications go directly to the controller and may still contain opaque links. A peer IP is not authentication. Use a trusted network with a stable, distinct address per controller and no shared proxy, since controller SOAP is cleartext. An expired URL, a new CDN, a local controller relay or a non-FLAC stream may require a fresh selection or a different route. This is separate from Qobuz Connect.

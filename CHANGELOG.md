@@ -2,6 +2,10 @@
 
 ## 2026-12-23
 
+Add [optional confirmed transport](rust/README.md#confirmed-transport) and host-only lookup of accepted local FLAC links for displays. Preserve current-track FIR history across preload replacement, serialize mutations and isolate media workers. The lock uses Rust 1.89 or later. This trades additional renderer checks at command boundaries and bounded waits for stronger queue consistency. Defaults remain unchanged.
+
+On one Linux x86-64 server the optimized embedded build passed 18 synthetic selection checks, five concurrency checks and four local identity and PCM checks in each of two buffering modes. Stop returned in under 3 ms with four pending pulls in each loopback run. These are individual observations with a mock renderer. They establish neither device latency nor audible continuity.
+
 With FRAME_SIGNAL=1 and PROFILE=unity, JPLAY requests carry a source hint for Frame (juq- for Qobuz, jul- for local). No new requests, audio processing or default changes.
 
 Published the [implementation history and benchmark results](PERFORMANCE.md). The guide separates matched FIR comparisons from direct FLAC, loopback and receiver tests. It defines a [release comparison protocol](PERFORMANCE.md#comparing-releases) for reporting features, resource changes and correctness against the preceding release. Documentation only. No new binary or default changes.

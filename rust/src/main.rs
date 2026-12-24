@@ -1,8 +1,9 @@
 mod audio;
 mod control;
-mod status;
 mod discovery;
 mod queue;
+mod status;
+mod transport;
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::VecDeque,
@@ -17,6 +18,7 @@ use tiny_http::{Header, Request, Response, ResponseBox, Server, StatusCode};
 use url::Url;
 const SERVICES: [&str; 3] = ["AVTransport", "RenderingControl", "ConnectionManager"];
 struct Config {
+    transport: transport::State,
     seek: Mutex<audio::seek::State>,
     source_port: u16,
     addr: SocketAddrV4,
@@ -58,6 +60,22 @@ fn handle(c: &Arc<Config>, r: &mut Request) -> Result<ResponseBox> {
         Some(std::net::SocketAddr::V4(v)) => *v.ip(),
         _ => anyhow::bail!("peer"),
     };
+    if let Some(name) = r.url().strip_prefix("/local-source/") {
+        let found = if c.transport.enabled
+            && env::var("FRAME_SIGNAL").as_deref() == Ok("1")
+            && r.method().as_str() == "GET"
+        {
+            local_source(c, peer, name)
+        } else {
+            None
+        };
+        return Ok(match found {
+            Some(url) => Response::from_string(url)
+                .with_header(h("Cache-Control", "no-store"))
+                .boxed(),
+            None => Response::empty(404).boxed(),
+        });
+    }
     ensure!(c.lan(peer), "network");
     if r.url() == "/device.xml" && matches!(r.method().as_str(), "GET" | "HEAD") {
         return Ok(Response::from_data(c.description.as_bytes().to_owned())
@@ -68,6 +86,7 @@ fn handle(c: &Arc<Config>, r: &mut Request) -> Result<ResponseBox> {
         ensure!(peer == *c.target.ip() || peer == *c.addr.ip(), "renderer");
         ensure!(matches!(r.method().as_str(), "GET" | "HEAD"), "method");
         let link = format!("http://{}{}", c.addr, r.url());
+        c.transport.await_commit(c, &link)?;
         let source = c
             .map
             .lock()
@@ -182,6 +201,7 @@ fn main() -> Result<()> {
     let mut bytes = vec![];
     doc.write(&mut bytes)?;
     let c = Arc::new(Config {
+        transport: transport::State::configured()?,
         source_port: env::var("SOURCE_PORT")
             .unwrap_or_else(|_| "9790".into())
             .parse()?,
@@ -195,6 +215,7 @@ fn main() -> Result<()> {
         prefetch: Default::default(),
         map: Mutex::default(),
     });
+    c.queue.lock().unwrap().confirmed = c.transport.enabled;
     let server = Arc::new(Server::http(addr).map_err(|_| anyhow::anyhow!("listen"))?);
     if !addr.ip().is_loopback() {
         discovery::start(c.clone())?
@@ -205,69 +226,106 @@ fn main() -> Result<()> {
         "embedded" | "oneshot" | "compact" => 4,
         _ => anyhow::bail!("unsupported DSP engine or missing embedded feature"),
     };
-    for _ in 0..workers {
+    // Separate bounded pools in confirmed mode. In particular Play can block
+    // on the renderer while the renderer is opening its HTTP reader here.
+    let split = c.transport.enabled;
+    let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel::<Request>(3);
+    let (ctl_tx, ctl_rx) = std::sync::mpsc::sync_channel::<Request>(8);
+    let audio_rx = Arc::new(Mutex::new(audio_rx));
+    let ctl_rx = Arc::new(Mutex::new(ctl_rx));
+    for i in 0..workers + if split { 3 } else { 0 } {
         let (c, s) = (c.clone(), server.clone());
-        thread::spawn(move || {
-            for mut r in s.incoming_requests() {
-                let trace = diagnostics() && r.url().starts_with("/audio/");
-                let track = if trace {
-                    tag(&format!("http://{}{}", c.addr, r.url()))
-                } else {
-                    0
+        let inbox = if i < workers {
+            ctl_rx.clone()
+        } else {
+            audio_rx.clone()
+        };
+        thread::spawn(move || loop {
+            let mut r = if split {
+                let Ok(r) = inbox.lock().unwrap().recv() else {
+                    break;
                 };
-                let start = std::time::Instant::now();
-                if trace {
-                    event(
-                        track,
-                        if r.method().as_str() == "HEAD" {
-                            "renderer_head"
-                        } else {
-                            "renderer_get"
-                        },
-                        0,
-                        0,
-                    );
-                }
-                let response = handle(&c, &mut r).unwrap_or_else(|error| {
-                    if error.is::<audio::HistoryUnavailable>() {
-                        Response::empty(503).with_header(h("Retry-After", "1")).boxed()
+                r
+            } else {
+                let Ok(r) = s.recv() else { break };
+                r
+            };
+            let trace = diagnostics() && r.url().starts_with("/audio/");
+            let track = if trace {
+                tag(&format!("http://{}{}", c.addr, r.url()))
+            } else {
+                0
+            };
+            let start = std::time::Instant::now();
+            if trace {
+                event(
+                    track,
+                    if r.method().as_str() == "HEAD" {
+                        "renderer_head"
                     } else {
-                        Response::empty(502).boxed()
-                    }
-                });
-                let status = response.status_code().0 as usize;
-                if trace {
-                    event(track, "response_ready", status, start.elapsed().as_millis());
-                }
-                let buffered = matches!(
-                    std::env::var("DELIVERY_MODE").as_deref(),
-                    Ok("buffered" | "burst")
+                        "renderer_get"
+                    },
+                    0,
+                    0,
                 );
-                let result = if buffered && r.url().starts_with("/audio/")
-                    && r.method().as_str() == "GET" && matches!(status, 200 | 206)
-                {
-                    let version = r.http_version().clone();
-                    let headers = r.headers().to_vec();
-                    let mut out = std::io::BufWriter::with_capacity(128 * 1024, r.into_writer());
-                    response.raw_print(&mut out, version, &headers, false, None)
-                        .and_then(|_| std::io::Write::flush(&mut out))
+            }
+            let response = handle(&c, &mut r).unwrap_or_else(|error| {
+                if error.is::<audio::HistoryUnavailable>() {
+                    Response::empty(503)
+                        .with_header(h("Retry-After", "1"))
+                        .boxed()
                 } else {
-                    r.respond(response)
-                };
-                if trace {
-                    event(
-                        track,
-                        if result.is_ok() {
-                            "response_end"
-                        } else {
-                            "response_write_error"
-                        },
-                        status,
-                        start.elapsed().as_millis(),
-                    );
+                    Response::empty(502).boxed()
                 }
+            });
+            let status = response.status_code().0 as usize;
+            if trace {
+                event(track, "response_ready", status, start.elapsed().as_millis());
+            }
+            let buffered = matches!(
+                std::env::var("DELIVERY_MODE").as_deref(),
+                Ok("buffered" | "burst")
+            );
+            let result = if buffered
+                && r.url().starts_with("/audio/")
+                && r.method().as_str() == "GET"
+                && matches!(status, 200 | 206)
+            {
+                let version = r.http_version().clone();
+                let headers = r.headers().to_vec();
+                let mut out = std::io::BufWriter::with_capacity(128 * 1024, r.into_writer());
+                response
+                    .raw_print(&mut out, version, &headers, false, None)
+                    .and_then(|_| std::io::Write::flush(&mut out))
+            } else {
+                r.respond(response)
+            };
+            if trace {
+                event(
+                    track,
+                    if result.is_ok() {
+                        "response_end"
+                    } else {
+                        "response_write_error"
+                    },
+                    status,
+                    start.elapsed().as_millis(),
+                );
             }
         });
+    }
+    if split {
+        for r in server.incoming_requests() {
+            let dest = if r.url().starts_with("/audio/") {
+                &audio_tx
+            } else {
+                &ctl_tx
+            };
+            if let Err(std::sync::mpsc::TrySendError::Full(r)) = dest.try_send(r) {
+                let _ = r.respond(Response::empty(503).with_header(h("Retry-After", "1")));
+            }
+        }
+        anyhow::bail!("server stopped");
     }
     loop {
         thread::park()
@@ -276,6 +334,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 fn config_test() -> Config {
     Config {
+        transport: Default::default(),
         source_port: 9790,
         addr: "127.0.0.1:9010".parse().unwrap(),
         target: "127.0.0.1:4005".parse().unwrap(),
@@ -299,4 +358,48 @@ fn origins() {
     ] {
         assert!(!c.local_flac(bad))
     }
+}
+
+// Local display integration. Never publish credentials, parameters, remote
+// media, or arbitrary URI lookups. Match an accepted opaque occurrence only.
+fn local_source(c: &Config, peer: Ipv4Addr, name: &str) -> Option<String> {
+    if peer != *c.addr.ip()
+        || !name.ends_with(".wav")
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'-' | b'.'))
+    {
+        return None;
+    }
+    let link = format!("http://{}/audio/{name}", c.addr);
+    let map = c.map.lock().unwrap();
+    let m = map.iter().find(|m| m.link == link)?;
+    if !c.local_flac(&m.source) || !c.queue.lock().unwrap().accepts(&link) {
+        return None;
+    }
+    Some(m.source.split('?').next()?.to_owned())
+}
+
+#[test]
+fn local_lookup_is_host_scoped_and_excludes_remote_media() {
+    let c = config_test();
+    c.queue.lock().unwrap().confirmed = true;
+    let name = "jul-fixture.wav";
+    let link = format!("http://{}/audio/{name}", c.addr);
+    let source = "http://127.0.0.1:9790/minimserver/a%20b.flac";
+    c.map.lock().unwrap().push_back(control::Mapping {
+        link: link.clone(),
+        source: format!("{source}?ignored"),
+        owner: Ipv4Addr::LOCALHOST,
+        issued: std::time::Instant::now(),
+    });
+    let local = Ipv4Addr::LOCALHOST;
+    assert!(local_source(&c, local, name).is_none());
+    c.queue.lock().unwrap().select(&link, false);
+    assert_eq!(local_source(&c, local, name).as_deref(), Some(source));
+    assert!(local_source(&c, Ipv4Addr::new(127, 0, 0, 2), name).is_none());
+    assert!(local_source(&c, local, "jul-fixture.wav?x").is_none());
+    c.map.lock().unwrap()[0].source = "https://a.qbz.audio/music.flac?ignored".into();
+    assert!(local_source(&c, local, name).is_none());
 }

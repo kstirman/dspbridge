@@ -111,7 +111,7 @@ fn render(
 
 // A renderer may already be downloading the successor while its predecessor
 // is still playing. The most recent HTTP reader then identifies the wrong song.
-fn playing(c: &Config) -> Option<String> {
+pub(crate) fn playing(c: &Config) -> Option<String> {
     let req = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetPositionInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetPositionInfo></s:Body></s:Envelope>"#;
     let res = c
         .client

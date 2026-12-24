@@ -2,7 +2,7 @@
 // and mangle_streamuri. See LICENSE-ConvoProxy. Use opaque local IDs.
 use super::*;
 use xmltree::{Element, EmitterConfig, XMLNode};
-fn xml(e: &Element) -> Result<String> {
+pub(crate) fn xml(e: &Element) -> Result<String> {
     let mut buf = vec![];
     e.write_with_config(
         &mut buf,
@@ -36,7 +36,7 @@ fn resources(e: &mut Element, from: &str, to: &str, forward: bool) -> Result<()>
     }
     Ok(())
 }
-fn transform(e: &mut Element, from: &str, to: &str, forward: bool) -> Result<()> {
+pub(crate) fn transform(e: &mut Element, from: &str, to: &str, forward: bool) -> Result<()> {
     if matches!(e.name.as_str(), "CurrentURI" | "NextURI" | "TrackURI")
         && e.get_text().as_deref() == Some(from)
     {
@@ -67,10 +67,10 @@ pub struct Mapping {
     pub link: String,
     pub source: String,
     pub(crate) owner: Ipv4Addr,
-    issued: std::time::Instant,
+    pub(crate) issued: std::time::Instant,
 }
 // Optional coarse display hints. Never include a controller address or source identifier.
-fn marker(profile: &str, agent: &str, provider: bool) -> &'static str {
+pub(crate) fn marker(profile: &str, agent: &str, provider: bool) -> &'static str {
     if !agent.starts_with("JPLAY/") {
         return "";
     }
@@ -256,6 +256,34 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
         } else {
             String::new()
         };
+        if c.transport.enabled && name == "AVTransport" {
+            ensure!(!body.contains("<!DOCTYPE"), "DTD");
+            let doc = Element::parse(body.as_bytes())?;
+            let action = doc
+                .get_child("Body")
+                .and_then(|b| b.children.iter().find_map(XMLNode::as_element))
+                .context("SOAP action")?;
+            if let Some(header) = field(r, "SOAPAction") {
+                ensure!(
+                    header
+                        .trim_matches('"')
+                        .rsplit_once('#')
+                        .is_some_and(|(_, verb)| verb == action.name),
+                    "action mismatch"
+                );
+            }
+            if !action.name.starts_with("Get") {
+                let result = transport::submit(
+                    c,
+                    q,
+                    doc,
+                    peer,
+                    &profile,
+                    field(r, "User-Agent").unwrap_or(""),
+                )?;
+                return response(c, peer, name, end, result);
+            }
+        }
         let mut shared = None;
         let tagged_body = tagged(
             c,
@@ -264,6 +292,13 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
             &profile,
             field(r, "User-Agent").unwrap_or(""),
             |action| {
+                if c.transport.enabled {
+                    ensure!(
+                        action.get_child("CurrentURI").is_none()
+                            && action.get_child("NextURI").is_none(),
+                        "unexpected selection"
+                    );
+                }
                 if name == "AVTransport" && status::read_action(action) {
                     let expected =
                         format!("urn:schemas-upnp-org:service:AVTransport:1#{}", action.name);
@@ -318,6 +353,15 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
     } else {
         q.call()
     };
+    response(c, peer, name, end, result)
+}
+fn response(
+    c: &Config,
+    peer: Ipv4Addr,
+    name: &str,
+    end: &str,
+    result: std::result::Result<ureq::Response, ureq::Error>,
+) -> Result<ResponseBox> {
     let res = match result {
         Ok(x) | Err(ureq::Error::Status(_, x)) => x,
         Err(e) => return Err(e.into()),
