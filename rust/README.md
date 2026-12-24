@@ -105,7 +105,7 @@ The boundary test uses synthetic impulses and two distinct FLAC sources with non
 
 ## Optional Frame display hints
 
-Set FRAME_SIGNAL=1 for the fir or flat launch profiles to identify JPLAY submissions by their JPLAY/ user agent. Opaque media IDs gain a short prefix. The first letter j denotes the player, f or n indicates convolution or flat, and q or l indicates Qobuz or local. This discloses the route to the renderer and other observers on the trusted LAN. It adds no title or signed source. The default remains off. See the companion Listening Room Frame SIGNAL.md for limits and configuration.
+Set FRAME_SIGNAL=1 for explicit unity, fir or flat launch profiles to identify JPLAY submissions by their JPLAY/ user agent. Opaque media IDs gain a short prefix. The first letter j denotes the player, u, f or n indicates Unity, convolution or flat, and q or l indicates Qobuz or local. This discloses the route to the renderer and other observers on the trusted LAN. It adds no title or signed source. The default remains off. See the companion Listening Room Frame SIGNAL.md for limits and configuration.
 
 ## Reproducible decoder comparison on Linux
 

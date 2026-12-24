@@ -75,6 +75,8 @@ fn marker(profile: &str, agent: &str, provider: bool) -> &'static str {
         return "";
     }
     match (profile, provider) {
+        ("unity", true) => "juq-",
+        ("unity", false) => "jul-",
         ("fir", true) => "jfq-",
         ("fir", false) => "jfl-",
         ("flat", true) => "jnq-",
@@ -412,6 +414,8 @@ fn optional_display_hint_is_scoped_to_submission() {
     let a = Ipv4Addr::LOCALHOST;
     let set="<Envelope><Body><Set><NextURI>https://streaming-qobuz-std.akamaized.net/synthetic</NextURI></Set></Body></Envelope>";
     for (profile, agent, label) in [
+        ("unity", "JPLAY/1", "juq-"),
+        ("unity", "Unknown", ""),
         ("fir", "JPLAY/1", "jfq-"),
         ("flat", "JPLAY/1", "jnq-"),
         ("fir", "Unknown", ""),
@@ -429,6 +433,7 @@ fn optional_display_hint_is_scoped_to_submission() {
         assert!(rest.starts_with(label));
         assert!(!out.contains("synthetic"));
     }
+    assert_eq!(marker("unity", "JPLAY/1", false), "jul-");
     assert_eq!(marker("fir", "JPLAY/1", false), "jfl-");
     assert_eq!(marker("flat", "JPLAY/1", false), "jnl-");
 }

@@ -2,6 +2,8 @@
 
 ## 2026-12-23
 
+With FRAME_SIGNAL=1 and PROFILE=unity, JPLAY requests carry a source hint for Frame (juq- for Qobuz, jul- for local). No new requests, audio processing or default changes.
+
 Published the [implementation history and benchmark results](PERFORMANCE.md). The guide separates matched FIR comparisons from direct FLAC, loopback and receiver tests. It defines a [release comparison protocol](PERFORMANCE.md#comparing-releases) for reporting features, resource changes and correctness against the preceding release. Documentation only. No new binary or default changes.
 
 ## 2026-12-21
