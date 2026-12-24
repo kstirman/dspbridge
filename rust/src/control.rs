@@ -232,6 +232,98 @@ fn protocols(local: bool, studio: bool) -> ResponseBox {
         .with_header(h("EXT", ""))
         .boxed()
 }
+// Studio on Linux can use the generic libupnp product string. A shared
+// User-Agent cannot identify the application. Verify the local sending socket
+// belongs to the sibling Studio user service, never to the bridge server.
+fn local_libupnp(agent: &str) -> bool {
+    let mut parts = agent.split_ascii_whitespace();
+    parts.next().is_some_and(|v| v.starts_with("Linux/"))
+        && parts.any(|v| v.eq_ignore_ascii_case("UPnP/1.0"))
+        && parts.any(|v| v.to_ascii_lowercase().starts_with("libupnp/"))
+}
+
+fn studio_socket(group: &str, rows: &str, client: SocketAddrV4, server: SocketAddrV4) -> bool {
+    let Some(parent) = group
+        .trim()
+        .strip_prefix("0::")
+        .and_then(|path| path.rsplit_once('/'))
+        .map(|p| p.0)
+    else {
+        return false;
+    };
+    if !parent.starts_with('/') || !parent.ends_with("/app.slice") {
+        return false;
+    }
+    let expected = format!("cgroup:{parent}/audirvanaStudio.service");
+    let (src, dst) = (client.to_string(), server.to_string());
+    rows.lines().any(|line| {
+        let mut fields = line.split_ascii_whitespace().skip(2);
+        fields.next() == Some(src.as_str())
+            && fields.next() == Some(dst.as_str())
+            && fields.next() == Some(expected.as_str())
+    })
+}
+
+fn studio_peer(c: &Config, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let Ok(group) = std::fs::read_to_string("/proc/self/cgroup") else {
+        return false;
+    };
+    let client = SocketAddrV4::new(*c.addr.ip(), port);
+    let filter = format!("( sport = :{port} and dport = :{} )", c.addr.port());
+    let start = std::time::Instant::now();
+    let verified = std::process::Command::new("/usr/bin/ss")
+        .env_clear()
+        .args(["-Htn", "--cgroup", "state", "established", &filter])
+        .output()
+        .ok()
+        .is_some_and(|o| {
+            o.status.success()
+                && studio_socket(&group, &String::from_utf8_lossy(&o.stdout), client, c.addr)
+        });
+    event(
+        0,
+        "studio_socket",
+        usize::from(verified),
+        start.elapsed().as_millis(),
+    );
+    verified
+}
+
+#[test]
+fn studio_linux_requires_the_exact_client_socket() {
+    let ua = "Linux/test UPnP/1.0 libupnp/1.2.3";
+    assert!(local_libupnp(ua));
+    for bad in [
+        "Linux/test",
+        "Linux/test UPnP/1.0",
+        "libupnp/1.2",
+        "JPLAY/test",
+        "",
+    ] {
+        assert!(!local_libupnp(bad));
+    }
+    let a = "127.0.0.1:43210".parse().unwrap();
+    let b = "127.0.0.1:9014".parse().unwrap();
+    let group = "0::/user.slice/user-123.slice/user@123.service/app.slice/dspbridge.service\n";
+    let row="0 0 127.0.0.1:43210 127.0.0.1:9014 cgroup:/user.slice/user-123.slice/user@123.service/app.slice/audirvanaStudio.service";
+    assert!(studio_socket(group, row, a, b));
+    assert!(!studio_socket(group, row, b, a));
+    for bad in [
+        row.replace("123", "234"),
+        row.replace("43210", "43211"),
+        row.replace("9014", "9015"),
+        row.replace("audirvanaStudio", "other"),
+        row.replace("127.0.0.1", "127.0.0.2"),
+        format!("{row}-copy"),
+    ] {
+        assert!(!studio_socket(group, &bad, a, b));
+    }
+    assert!(!studio_socket("0::/", row, a, b));
+}
+
 pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox> {
     let path = r.url().to_owned();
     let (name, end) = path
@@ -247,6 +339,7 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
         ),
         "method"
     );
+    let mut agent = field(r, "User-Agent").unwrap_or("").to_owned();
     let mut q = c
         .client
         .request(&method, &format!("http://{}{path}", c.target));
@@ -304,14 +397,25 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
                 );
             }
             if c.transport.guarded() {
+                if peer == *c.addr.ip()
+                    && local_libupnp(&agent)
+                    && (!action.name.starts_with("Get")
+                        || matches!(
+                            action.name.as_str(),
+                            "GetProtocolInfo" | "GetPositionInfo" | "GetMediaInfo"
+                        ))
+                    && r.remote_addr()
+                        .is_some_and(|remote| studio_peer(c, remote.port()))
+                {
+                    agent = String::from("Audirvana");
+                }
                 let body = doc.get_child("Body").context("SOAP body")?;
                 ensure!(
                     body.children.iter().filter_map(XMLNode::as_element).count() == 1,
                     "ambiguous action"
                 );
                 if name == "ConnectionManager" && action.name == "GetProtocolInfo" {
-                    let studio =
-                        transport::Caller::new(peer, field(r, "User-Agent").unwrap_or("")).studio();
+                    let studio = transport::Caller::new(peer, &agent).studio();
                     return Ok(protocols(peer == *c.addr.ip(), studio));
                 }
                 if name != "AVTransport" {
@@ -323,81 +427,59 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
                 }
             }
             if name != "ConnectionManager" && !action.name.starts_with("Get") {
-                let result = transport::submit(
-                    c,
-                    q,
-                    doc,
-                    peer,
-                    &profile,
-                    field(r, "User-Agent").unwrap_or(""),
-                )?;
-                return response(
-                    c,
-                    peer,
-                    name,
-                    end,
-                    result,
-                    field(r, "User-Agent").unwrap_or(""),
-                );
+                let result = transport::submit(c, q, doc, peer, &profile, &agent)?;
+                return response(c, peer, name, end, result, &agent);
             }
         }
         let mut shared = None;
-        let tagged_body = tagged(
-            c,
-            &body,
-            peer,
-            &profile,
-            field(r, "User-Agent").unwrap_or(""),
-            |action| {
-                if c.transport.enabled {
-                    ensure!(
-                        action.get_child("CurrentURI").is_none()
-                            && action.get_child("NextURI").is_none(),
-                        "unexpected selection"
-                    );
+        let tagged_body = tagged(c, &body, peer, &profile, &agent, |action| {
+            if c.transport.enabled {
+                ensure!(
+                    action.get_child("CurrentURI").is_none()
+                        && action.get_child("NextURI").is_none(),
+                    "unexpected selection"
+                );
+            }
+            if name == "AVTransport" && status::read_action(action) {
+                let expected =
+                    format!("urn:schemas-upnp-org:service:AVTransport:1#{}", action.name);
+                if field(r, "SOAPAction").is_some_and(|v| v.trim_matches('"') == expected) {
+                    shared = Some(action.name.clone());
                 }
-                if name == "AVTransport" && status::read_action(action) {
-                    let expected =
-                        format!("urn:schemas-upnp-org:service:AVTransport:1#{}", action.name);
-                    if field(r, "SOAPAction").is_some_and(|v| v.trim_matches('"') == expected) {
-                        shared = Some(action.name.clone());
-                    }
-                }
-                if name == "AVTransport" && action.name == "Stop" {
-                    event(0, "controller_stop", 0, 0);
-                    c.queue.lock().unwrap().stop_prefetch();
-                }
-                if name == "AVTransport"
-                    && matches!(action.name.as_str(), "Stop" | "SetAVTransportURI" | "Seek")
-                    && env::var("PREPARE_SEEK").as_deref() == Ok("1")
-                    && env::var("DSP_ENGINE").as_deref() == Ok("embedded")
-                    && env::var("BYPASS").as_deref() != Ok("1")
+            }
+            if name == "AVTransport" && action.name == "Stop" {
+                event(0, "controller_stop", 0, 0);
+                c.queue.lock().unwrap().stop_prefetch();
+            }
+            if name == "AVTransport"
+                && matches!(action.name.as_str(), "Stop" | "SetAVTransportURI" | "Seek")
+                && env::var("PREPARE_SEEK").as_deref() == Ok("1")
+                && env::var("DSP_ENGINE").as_deref() == Ok("embedded")
+                && env::var("BYPASS").as_deref() != Ok("1")
+            {
+                if action.name == "Seek"
+                    && action
+                        .get_child("Unit")
+                        .and_then(Element::get_text)
+                        .as_deref()
+                        == Some("REL_TIME")
                 {
-                    if action.name == "Seek"
-                        && action
-                            .get_child("Unit")
-                            .and_then(Element::get_text)
-                            .as_deref()
-                            == Some("REL_TIME")
-                    {
-                        if let Some(target) = action.get_child("Target").and_then(Element::get_text)
-                        {
-                            return audio::seek::prepare(c, &target, peer);
-                        }
+                    if let Some(target) = action.get_child("Target").and_then(Element::get_text) {
+                        return audio::seek::prepare(c, &target, peer);
                     }
-                    c.seek.lock().unwrap().invalidate();
                 }
-                Ok(())
-            },
-        )?;
+                c.seek.lock().unwrap().invalidate();
+            }
+            Ok(())
+        })?;
         if let Some(action) = shared {
             if let Some(raw) = status::exchange(c.target, Some(&action)) {
-                return Ok(Response::from_data(
-                    incoming_for(c, &raw, peer, field(r, "User-Agent").unwrap_or(""))?.into_bytes(),
-                )
-                .with_header(h("Content-Type", "text/xml; charset=utf-8"))
-                .with_header(h("EXT", ""))
-                .boxed());
+                return Ok(
+                    Response::from_data(incoming_for(c, &raw, peer, &agent)?.into_bytes())
+                        .with_header(h("Content-Type", "text/xml; charset=utf-8"))
+                        .with_header(h("EXT", ""))
+                        .boxed(),
+                );
             }
             q.send_bytes(tagged_body.as_bytes())
         } else if name == "AVTransport" {
@@ -412,14 +494,7 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
     } else {
         q.call()
     };
-    response(
-        c,
-        peer,
-        name,
-        end,
-        result,
-        field(r, "User-Agent").unwrap_or(""),
-    )
+    response(c, peer, name, end, result, &agent)
 }
 fn response(
     c: &Config,

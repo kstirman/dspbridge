@@ -108,7 +108,7 @@ Manual edits require validation and restart of each affected output. The service
 
 ## Optional Studio input
 
-This is an experimental Linux input for Audirvāna Studio running on the same machine as the embedded bridge. It is disabled by default. The supported request shape has been tested with a simulated sender and renderer. Confirm the actual app's discovery, caller identity, WAV format and track transitions before relying on it. Only enable this on a trusted network.
+This is an experimental Linux input for Audirvāna Studio running on the same machine as the embedded bridge. It is disabled by default. A live Studio 3.4.4 test confirmed discovery, a 24-bit/96 kHz WAV selection and playback through Filters On. Early requests for the following track can fail. Verify the transitions you use before relying on it. Only enable this on a trusted network.
 
 Back up the existing file. Set these **top-level** values once, before the output tables. Use the actual Studio audio ports, separate from its remote-control port, the source server and both bridge listeners. Use an absolute lock path in an existing private directory shared by both output processes. The ports and path below are examples.
 
@@ -119,5 +119,7 @@ transport_lock = "/home/example/.config/dspbridge/transport.lock"
 ```
 
 Run `dspbridge --config "$cfg" config validate` and restart both managed outputs. Start a fresh queue. Both outputs now enforce [controller ownership and input checks](rust/README.md#controller-switching), including for FLAC controllers. A controller must send a stable, nonempty product token. Older installations should remove the new key before downgrading. To disable the feature, remove `audirvana_ports`, validate and restart both outputs.
+
+On Linux, Studio can send a generic libupnp identifier. For this client run Studio as `audirvanaStudio.service` and the bridge outputs under the same systemd user manager and `app.slice`. The host must expose unified cgroup v2 membership and `/usr/bin/ss --cgroup` from iproute2 to the bridge user. The bridge verifies the client side of the exact local TCP connection on relevant SOAP calls. A missing or mismatched service identity leaves the generic client unrecognized. With diagnostics enabled look for `studio_socket` value 1, followed by `studio_supported_wav` and `controller_current`. A configured port or Linux header alone cannot grant Studio access.
 
 Studio must be able to offer the bridge as a UPnP output. Set PCM and disable extra upsampling and duplicate room correction for the first comparison. Test Filters Off before Filters On. If discovery works but selection fails, check the caller, resource metadata, HTTP response and audio format locally. Keep signed URLs, account information and track metadata out of public logs. A different source path, unknown length, unsupported format or missing metadata can prevent playback.

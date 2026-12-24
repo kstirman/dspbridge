@@ -443,10 +443,10 @@ def probes(bridge, renderer, source):
             unchanged(renderer, lambda: select(bridge, uri, expected=DENIED, metadata=metadata), case)
         except AssertionError as error:
             raise AssertionError(f'{case}: {error}') from error
-    for agent, peer in [(None, HOST), ('Other/test', HOST), (JPLAY, HOST), (STUDIO, '127.0.0.2')]:
+    for agent, peer in [(None, HOST), ('Other/test', HOST), ('Linux/test UPnP/1.0 libupnp/1.2.3', HOST), (JPLAY, HOST), (STUDIO, '127.0.0.2')]:
         unchanged(renderer, lambda: select(bridge, valid, agent, expected=DENIED, peer=peer),
                   f'wrong application or peer {agent} {peer}')
-    print('PASS', len(cases), 'probe, origin and DIDL rejections and 4 foreign clients', flush=True)
+    print('PASS', len(cases), 'probe, origin and DIDL rejections and 5 foreign clients', flush=True)
 
 
 def stale(bridge, renderer, agent, uri):

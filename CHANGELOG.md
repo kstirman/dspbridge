@@ -2,7 +2,7 @@
 
 ## 2026-12-24
 
-Add optional [controller switching](rust/README.md#controller-switching) and bounded same-host Studio PCM input. Simulated paired-output tests cover WAV samples, ranges, filter history, stale commands and selection races. Real Audirvāna compatibility remains unverified. See the [client guide](README.md#choosing-a-player).
+Add optional [controller switching](rust/README.md#controller-switching) and bounded same-host Studio PCM input. Simulated paired-output tests cover WAV samples, ranges, filter history, stale commands and selection races. The Linux Studio 3.4.4 compatibility update checks the originating systemd service when libupnp omits the app name. Live discovery and playback passed. Queue transitions remain experimental. See the [client guide](README.md#choosing-a-player).
 
 Add [managed embedded playback](CONFIGURATION.md), versioned stereo FIR imports, offline validation, status and reversible activation in the Rust executable. The environment launch remains available. Bank validation regenerates and compares coefficients at startup in exchange for detecting drift before discovery. No new resident process. Synthetic CLI tests cover import, channel order, malformed input, integrity and rollback. No new audio performance claim.
 

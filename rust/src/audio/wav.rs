@@ -176,6 +176,16 @@ pub(crate) fn open(
     let res = req
         .call()
         .map_err(|_| anyhow::anyhow!("local WAV unavailable"))?;
+    event(
+        0,
+        if probe {
+            "studio_probe_http"
+        } else {
+            "studio_read_http"
+        },
+        usize::from(res.status()),
+        0,
+    );
     ensure!(
         res.header("Content-Encoding")
             .is_none_or(|v| v.eq_ignore_ascii_case("identity"))
@@ -204,7 +214,8 @@ pub(crate) fn open(
         _ => anyhow::bail!("unexpected WAV response"),
     };
     let mut body = res.into_reader();
-    let layout = parse(&mut body, length)?;
+    let layout = parse(&mut body, length).inspect_err(|_| event(0, "studio_bad_header", 0, 0))?;
+    event(0, "studio_pcm_bits", usize::from(layout.valid), 0);
     if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
         ensure!(layout.rate <= 96000, "unsupported profile rate");
     }
