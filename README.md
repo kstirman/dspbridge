@@ -2,7 +2,7 @@
 
 DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream. Your usual direct output stays available.
 
-**[Rust guide](rust/README.md)** · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
+**[Design and measured performance](PERFORMANCE.md)** · [Rust guide](rust/README.md) · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
 
 | Output | Audio path |
 |---|---|
@@ -11,6 +11,14 @@ DSPBridge is a Rust UPnP renderer for Linux. Select it in your player to send st
 | Direct | Source → renderer |
 
 The Rust implementation runs without ConvoProxy. It supports queued tracks, seeking and optional stereo FIR correction. DSD and automatic fallback are unsupported. A controller such as JPLAY handles Qobuz sign-in. See [source and queue limits](rust/README.md#jplay-qobuz-and-gapless-queues).
+
+## Why the bridge runs upstream
+
+The original DSPBridge wrapped Michael Glad’s ConvoProxy and ConvoStreamer. We moved FLAC decoding and CamillaDSP into one Rust process to reduce server work while preserving the existing renderer and its native sample rates.
+
+In a matched 100-second JPLAY streaming test with stereo FIR, bridge CPU fell from 7.53% to 0.76% of one core and mean proportional memory from 118.85 to 15.43 MiB. Renderer CPU stayed at 0.36%. Compared with direct FLAC in a separate local test, sending PCM reduced renderer CPU while increasing network traffic.
+
+[Follow the design decisions, measurements and tradeoffs](PERFORMANCE.md) or [compare two releases](PERFORMANCE.md#comparing-releases). The figures describe specific historical builds and workloads.
 
 ## Installation
 

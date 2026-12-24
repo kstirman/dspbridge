@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## 2026-12-23
+
+Published the [implementation history and benchmark results](PERFORMANCE.md). The guide separates matched FIR comparisons from direct FLAC, loopback and receiver tests. It defines a [release comparison protocol](PERFORMANCE.md#comparing-releases) for reporting features, resource changes and correctness against the preceding release. Documentation only. No new binary or default changes.
+
 ## 2026-12-21
 
 Added an opt-in [embedded FIR history handoff](rust/README.md#optional-fir-history-handoff) for overlapping HTTP requests. A synthetic stereo 24-bit/96 kHz loopback test compares a 26-second plus 133-frame track followed by two seconds plus 19 frames with one continuous render. Overlap, paused final 4 MiB and explicit retry matched all 16,128,912 PCM bytes. Costs include a larger bounded output queue and possible HTTP 503 on a stalled predecessor. Disabled by default. No hardware playback required.
