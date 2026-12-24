@@ -105,3 +105,19 @@ Without `--restart`, activation or rollback only saves the next selection. Start
 | active / previous | Managed bank name, SHA-256, gain_db (−120 to 0) and swap_channels. Set these through import and activation. |
 
 Manual edits require validation and restart of each affected output. The service manager owns enablement, restart policy and resource limits. Network adapter tuning stays with the host. The [environment launch path](README.md#run) remains available for bypass, external processing, flat comparisons and experiments. Do not run two copies on the same port.
+
+## Optional Studio input
+
+This is an experimental Linux input for Audirvāna Studio running on the same machine as the embedded bridge. It is disabled by default. The supported request shape has been tested with a simulated sender and renderer. Confirm the actual app's discovery, caller identity, WAV format and track transitions before relying on it. Only enable this on a trusted network.
+
+Back up the existing file. Set these **top-level** values once, before the output tables. Use the actual Studio audio ports, separate from its remote-control port, the source server and both bridge listeners. Use an absolute lock path in an existing private directory shared by both output processes. The ports and path below are examples.
+
+```toml
+audirvana_ports = [22001, 22002]
+confirm_transport = true
+transport_lock = "/home/example/.config/dspbridge/transport.lock"
+```
+
+Run `dspbridge --config "$cfg" config validate` and restart both managed outputs. Start a fresh queue. Both outputs now enforce [controller ownership and input checks](rust/README.md#controller-switching), including for FLAC controllers. A controller must send a stable, nonempty product token. Older installations should remove the new key before downgrading. To disable the feature, remove `audirvana_ports`, validate and restart both outputs.
+
+Studio must be able to offer the bridge as a UPnP output. Set PCM and disable extra upsampling and duplicate room correction for the first comparison. Test Filters Off before Filters On. If discovery works but selection fails, check the caller, resource metadata, HTTP response and audio format locally. Keep signed URLs, account information and track metadata out of public logs. A different source path, unknown length, unsupported format or missing metadata can prevent playback.

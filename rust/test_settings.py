@@ -49,6 +49,19 @@ class Managed(unittest.TestCase):
             self.file.write_text(bad)
             self.cli("config", "validate", ok=False)
 
+    def test_studio_requires_confirmed_pair(self):
+        base = self.file.read_text()
+        self.assertNotIn("audirvana_ports", tomllib.loads(self.cli("config", "show")))
+        ports = "audirvana_ports = [22001, 22002]\n"
+        lock = 'transport_lock = "/tmp/dspbridge-test.lock"\n'
+        self.file.write_text(ports + lock + base)
+        self.cli("config", "validate")
+        self.assertEqual(tomllib.loads(self.cli("config", "show"))["audirvana_ports"], [22001, 22002])
+        for bad in [ports + base, ports + lock + base.replace("confirm_transport = true", "confirm_transport = false"),
+                    *(ports.replace("22001", str(p)) + lock + base for p in (0, 80, 9014, 9015, 9790))]:
+            self.file.write_text(bad)
+            self.cli("config", "validate", ok=False)
+
     def test_roundtrip(self):
         before = self.file.read_bytes()
         self.cli("filters", "import", "first", ".", "-4")

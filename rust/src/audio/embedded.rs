@@ -16,7 +16,7 @@ const INPUT: usize = CHUNK * 16;
 const OUTPUT: usize = CHUNK * 6;
 
 pub(super) struct Job {
-    pub input: Box<dyn Read + Send>,
+    pub input: Media,
     pub profile: String,
     pub rate: u32,
     pub frames: u32,

@@ -1,9 +1,9 @@
-#[cfg(feature = "embedded")]
-mod settings;
 mod audio;
 mod control;
 mod discovery;
 mod queue;
+#[cfg(feature = "embedded")]
+mod settings;
 mod status;
 mod transport;
 use anyhow::{ensure, Context, Result};
@@ -143,7 +143,10 @@ fn timed_agent(read_secs: u64) -> ureq::Agent {
 }
 fn main() -> Result<()> {
     #[cfg(feature = "embedded")]
-    if env::args_os().nth(1).is_some_and(|a| a != "--check-profiles") {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|a| a != "--check-profiles")
+    {
         return settings::cli();
     }
     serve()
@@ -385,7 +388,13 @@ fn local_source(c: &Config, peer: Ipv4Addr, name: &str) -> Option<String> {
     let link = format!("http://{}/audio/{name}", c.addr);
     let map = c.map.lock().unwrap();
     let m = map.iter().find(|m| m.link == link)?;
-    if !c.local_flac(&m.source) || !c.queue.lock().unwrap().accepts(&link) {
+    if !c.queue.lock().unwrap().accepts(&link) {
+        return None;
+    }
+    if let Some(port) = c.transport.relay(c, &m.source) {
+        return Some(format!("http://{}:{port}/audirvana/", c.addr.ip()));
+    }
+    if !c.local_flac(&m.source) {
         return None;
     }
     Some(m.source.split('?').next()?.to_owned())
@@ -401,6 +410,8 @@ fn local_lookup_is_host_scoped_and_excludes_remote_media() {
     c.map.lock().unwrap().push_back(control::Mapping {
         link: link.clone(),
         source: format!("{source}?ignored"),
+        caller: None,
+        wav: None,
         owner: Ipv4Addr::LOCALHOST,
         issued: std::time::Instant::now(),
     });

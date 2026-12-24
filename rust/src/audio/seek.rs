@@ -74,10 +74,8 @@ fn render(
     lease: Sender<()>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Ready> {
-    let mut input = Pending(queue::input(c, &id, &source, false)?, cancel);
-    let mut b = [0; 42];
-    input.read_exact(&mut b)?;
-    let (rate, frames, stride) = info(&b)?;
+    let (mut input, rate, frames, stride) = open_media(c, &id, &source, false)?;
+    input.body = Box::new(Pending(input.body, cancel));
     if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
         ensure!(rate <= 96000, "comparison rates only");
     }
@@ -86,16 +84,7 @@ fn render(
     ensure!(skip < size as u64, "past end");
     let discard = (skip / stride as u64) as usize / BLOCK_FRAMES * BLOCK_FRAMES;
     let partial = skip - discard as u64 * stride as u64;
-    let mut stream = pipeline(
-        c,
-        &id,
-        true,
-        Cursor::new(b).chain(input),
-        rate,
-        frames,
-        stride,
-        discard,
-    )?;
+    let mut stream = pipeline(c, &id, true, input, rate, frames, stride, discard)?;
     ensure!(
         std::io::copy(&mut stream.by_ref().take(partial), &mut std::io::sink())? == partial,
         "short seek"

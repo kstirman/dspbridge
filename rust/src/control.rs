@@ -64,6 +64,8 @@ pub(crate) fn transform(e: &mut Element, from: &str, to: &str, forward: bool) ->
 // Never use forwarded headers to determine the controller on this LAN.
 #[derive(Clone)]
 pub struct Mapping {
+    pub(crate) caller: Option<transport::Caller>,
+    pub(crate) wav: Option<audio::wav::Layout>,
     pub link: String,
     pub source: String,
     pub(crate) owner: Ipv4Addr,
@@ -154,9 +156,11 @@ fn tagged(
             map.pop_front();
         }
         map.push_back(Mapping {
+            wav: None,
             link: u.clone(),
             source: uri.clone(),
             owner: peer,
+            caller: None,
             issued: std::time::Instant::now(),
         });
         u
@@ -180,7 +184,12 @@ fn tagged(
     }
     Ok(result)
 }
+#[cfg(test)]
 fn incoming(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
+    incoming_for(c, body, peer, "")
+}
+fn incoming_for(c: &Config, body: &str, peer: Ipv4Addr, agent: &str) -> Result<String> {
+    let identity = transport::Caller::new(peer, agent);
     if !body.contains("/audio/") {
         return Ok(body.to_owned());
     }
@@ -191,15 +200,37 @@ fn incoming(c: &Config, body: &str, peer: Ipv4Addr) -> Result<String> {
         source,
         owner,
         issued,
+        wav,
+        caller,
     } in links
     {
-        let visible = !queue::qobuz(&source)
-            || (owner == peer && issued.elapsed() < Duration::from_secs(7200));
+        let visible = (wav.is_none() && !queue::qobuz(&source))
+            || (owner == peer
+                && (!c.transport.guarded() || caller.as_ref() == Some(&identity))
+                && issued.elapsed() < Duration::from_secs(7200));
         if body.contains(&link) && visible {
             transform(&mut doc, &link, &source, false)?
         }
     }
     xml(&doc)
+}
+// A player can use the protocol list to decide whether to offer the output.
+// Describe what this bridge accepts, even when the downstream DAC supports more.
+fn protocols(local: bool, studio: bool) -> ResponseBox {
+    let flac = "http-get:*:audio/flac:*,http-get:*:audio/x-flac:*";
+    let wav = "http-get:*:audio/wav:*,http-get:*:audio/x-wav:*";
+    let formats = match (local, studio) {
+        (false, _) => flac.to_string(),
+        (true, true) => wav.to_string(),
+        (true, false) => format!("{flac},{wav}"),
+    };
+    let body = format!(
+        r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetProtocolInfoResponse xmlns:u="urn:schemas-upnp-org:service:ConnectionManager:1"><Source></Source><Sink>{formats}</Sink></u:GetProtocolInfoResponse></s:Body></s:Envelope>"#
+    );
+    Response::from_data(body.into_bytes())
+        .with_header(h("Content-Type", "text/xml; charset=utf-8"))
+        .with_header(h("EXT", ""))
+        .boxed()
 }
 pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<ResponseBox> {
     let path = r.url().to_owned();
@@ -256,7 +287,7 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
         } else {
             String::new()
         };
-        if c.transport.enabled && name == "AVTransport" {
+        if c.transport.enabled && (name == "AVTransport" || c.transport.guarded()) {
             ensure!(!body.contains("<!DOCTYPE"), "DTD");
             let doc = Element::parse(body.as_bytes())?;
             let action = doc
@@ -272,7 +303,26 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
                     "action mismatch"
                 );
             }
-            if !action.name.starts_with("Get") {
+            if c.transport.guarded() {
+                let body = doc.get_child("Body").context("SOAP body")?;
+                ensure!(
+                    body.children.iter().filter_map(XMLNode::as_element).count() == 1,
+                    "ambiguous action"
+                );
+                if name == "ConnectionManager" && action.name == "GetProtocolInfo" {
+                    let studio =
+                        transport::Caller::new(peer, field(r, "User-Agent").unwrap_or("")).studio();
+                    return Ok(protocols(peer == *c.addr.ip(), studio));
+                }
+                if name != "AVTransport" {
+                    ensure!(
+                        action.get_child("CurrentURI").is_none()
+                            && action.get_child("NextURI").is_none(),
+                        "unexpected selection"
+                    );
+                }
+            }
+            if name != "ConnectionManager" && !action.name.starts_with("Get") {
                 let result = transport::submit(
                     c,
                     q,
@@ -281,7 +331,14 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
                     &profile,
                     field(r, "User-Agent").unwrap_or(""),
                 )?;
-                return response(c, peer, name, end, result);
+                return response(
+                    c,
+                    peer,
+                    name,
+                    end,
+                    result,
+                    field(r, "User-Agent").unwrap_or(""),
+                );
             }
         }
         let mut shared = None;
@@ -335,10 +392,12 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
         )?;
         if let Some(action) = shared {
             if let Some(raw) = status::exchange(c.target, Some(&action)) {
-                return Ok(Response::from_data(incoming(c, &raw, peer)?.into_bytes())
-                    .with_header(h("Content-Type", "text/xml; charset=utf-8"))
-                    .with_header(h("EXT", ""))
-                    .boxed());
+                return Ok(Response::from_data(
+                    incoming_for(c, &raw, peer, field(r, "User-Agent").unwrap_or(""))?.into_bytes(),
+                )
+                .with_header(h("Content-Type", "text/xml; charset=utf-8"))
+                .with_header(h("EXT", ""))
+                .boxed());
             }
             q.send_bytes(tagged_body.as_bytes())
         } else if name == "AVTransport" {
@@ -353,7 +412,14 @@ pub fn relay(c: &Arc<Config>, r: &mut Request, peer: Ipv4Addr) -> Result<Respons
     } else {
         q.call()
     };
-    response(c, peer, name, end, result)
+    response(
+        c,
+        peer,
+        name,
+        end,
+        result,
+        field(r, "User-Agent").unwrap_or(""),
+    )
 }
 fn response(
     c: &Config,
@@ -361,6 +427,7 @@ fn response(
     name: &str,
     end: &str,
     result: std::result::Result<ureq::Response, ureq::Error>,
+    agent: &str,
 ) -> Result<ResponseBox> {
     let res = match result {
         Ok(x) | Err(ureq::Error::Status(_, x)) => x,
@@ -382,8 +449,8 @@ fn response(
     let mut body = String::new();
     res.into_reader().take(1048577).read_to_string(&mut body)?;
     ensure!(body.len() <= 1048576, "response");
-    let mut out =
-        Response::from_data(incoming(c, &body, peer)?.into_bytes()).with_status_code(status);
+    let mut out = Response::from_data(incoming_for(c, &body, peer, agent)?.into_bytes())
+        .with_status_code(status);
     for header in headers {
         out.add_header(header)
     }

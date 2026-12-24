@@ -1,6 +1,8 @@
-//! Optional confirmed transport. Serialize mutations, never media I/O.
+//! Optional confirmed transport. Serialize mutations and bounded selection checks.
 //! A track URL identifies one accepted occurrence, not a download or a file.
 use super::*;
+mod ownership;
+pub(crate) use ownership::Caller;
 use std::fs::File;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Condvar;
@@ -10,6 +12,7 @@ use xmltree::{Element, XMLNode};
 #[derive(Default)]
 pub struct State {
     pub enabled: bool,
+    owner: ownership::Ownership,
     serial: Mutex<()>,
     revision: AtomicUsize,
     pending: Mutex<Option<String>>,
@@ -20,6 +23,10 @@ impl State {
     pub fn configured() -> Result<Self> {
         let enabled = env::var("CONFIRM_TRANSPORT").as_deref() == Ok("1");
         if !enabled {
+            ensure!(
+                env::var_os("AUDIRVANA_PORT").is_none(),
+                "Studio requires confirmed transport"
+            );
             return Ok(Self::default());
         }
         ensure!(
@@ -42,6 +49,7 @@ impl State {
         }
         Ok(Self {
             enabled,
+            owner: ownership::Ownership::configured(enabled, lock_path.is_some())?,
             lock_path,
             ..Default::default()
         })
@@ -110,6 +118,7 @@ fn observe(c: &Config) -> Result<String> {
 }
 
 struct Selection {
+    wav: Option<audio::wav::Layout>,
     next: bool,
     link: String,
     source: String,
@@ -122,6 +131,7 @@ impl Selection {
         profile: &str,
         agent: &str,
         peer: Ipv4Addr,
+        wav: Option<audio::wav::Layout>,
     ) -> Result<Self> {
         let field = if next { "NextURI" } else { "CurrentURI" };
         let source = value(action(doc)?, field);
@@ -131,26 +141,37 @@ impl Selection {
                 "empty current"
             );
             return Ok(Self {
+                wav,
                 next,
                 link: String::new(),
                 source,
             });
         }
         ensure!(
-            c.local_flac(&source) || queue::qobuz(&source),
+            wav.is_some() || c.local_flac(&source) || queue::qobuz(&source),
             "unsupported origin"
         );
-        let label = control::marker(profile, agent, queue::qobuz(&source));
+        let label = if wav.is_some() {
+            match profile {
+                "unity" => "aux-",
+                "fir" => "afx-",
+                "flat" => "anx-",
+                _ => "",
+            }
+        } else {
+            control::marker(profile, agent, queue::qobuz(&source))
+        };
         if next {
             let queued = c.queue.lock().unwrap().retry_target().to_owned();
             if c.map
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|m| m.source == source && m.link == queued && m.owner == peer)
+                .any(|m| m.source == source && m.link == queued && m.owner == peer && m.wav == wav)
             {
                 control::transform(doc, &source, &queued, true)?;
                 return Ok(Self {
+                    wav,
                     next,
                     link: queued,
                     source,
@@ -160,9 +181,14 @@ impl Selection {
         let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
         let link = format!("http://{}/audio/{}{}.wav", c.addr, label, uuid.trim());
         control::transform(doc, &source, &link, true)?;
-        Ok(Self { next, link, source })
+        Ok(Self {
+            wav,
+            next,
+            link,
+            source,
+        })
     }
-    fn commit(self, c: &Config, peer: Ipv4Addr) {
+    fn commit(self, c: &Config, peer: Ipv4Addr, caller: &Caller) {
         if !self.link.is_empty() {
             let mut map = c.map.lock().unwrap();
             let q = c.queue.lock().unwrap();
@@ -178,6 +204,8 @@ impl Selection {
                 link: self.link.clone(),
                 source: self.source.clone(),
                 owner: peer,
+                caller: Some(caller.clone()),
+                wav: self.wav,
                 issued: Instant::now(),
             });
         }
@@ -192,7 +220,7 @@ impl Selection {
             0,
             0,
         );
-        if self.next && !self.link.is_empty() {
+        if self.next && self.wav.is_none() && !self.link.is_empty() {
             queue::warm(c, self.link, self.source)
         }
     }
@@ -237,7 +265,33 @@ pub fn submit(
         && value(a, "Unit") == "REL_TIME"
         && env::var("PREPARE_SEEK").as_deref() == Ok("1")
         && env::var("DSP_ENGINE").as_deref() == Ok("embedded");
-    // Epoch is taken at admission, before waiting for older work.
+    let caller = Caller::new(peer, agent);
+    let guarded = c.transport.guarded();
+    if !current {
+        ensure!(c.transport.owner.owns_here(&caller), "inactive controller")
+    }
+    // A prepared seek holds both locks. Only this output's matching caller
+    // can supersede its own seek early. Recheck the shared owner at dispatch.
+    if guarded && (stop || seek) {
+        c.transport.revision.fetch_add(1, Ordering::AcqRel);
+    }
+    // Guarded sessions serialize the bounded header check with selection. An
+    // invalid or stale request must never cancel another controller's seek.
+    let serial = || c.transport.serial.lock().unwrap();
+    let mut guard = guarded.then(serial);
+    let mut shared = None;
+    if guarded {
+        shared = c.transport.shared()?;
+        if !current {
+            c.transport.owner.check(&mut shared, &caller)?;
+        }
+    }
+    let wav = if current || next {
+        ownership::preflight(c, &caller, a, next)?
+    } else {
+        None
+    };
+    // Keep eager cancellation for unguarded transport.
     let ticket = if seek || stop || current {
         let n = c
             .transport
@@ -249,8 +303,11 @@ pub fn submit(
     } else {
         0
     };
-    let _serial = c.transport.serial.lock().unwrap();
-    let _shared = c.transport.shared()?;
+    if !guarded {
+        guard = Some(serial());
+        shared = c.transport.shared()?;
+    }
+    let _serial = guard;
     let valid = || c.transport.revision.load(Ordering::Acquire) == ticket;
     let ambiguous = next && !c.queue.lock().unwrap().next().is_empty();
     if next || seek {
@@ -270,7 +327,9 @@ pub fn submit(
         let _ = observe(c);
     }
     let selection = if next || current {
-        Some(Selection::new(c, &mut doc, next, profile, agent, peer)?)
+        Some(Selection::new(
+            c, &mut doc, next, profile, agent, peer, wav,
+        )?)
     } else {
         None
     };
@@ -313,7 +372,7 @@ pub fn submit(
                     c.queue.lock().unwrap().observe(&id);
                 }
             }
-            s.commit(c, peer);
+            s.commit(c, peer, &caller);
         }
     } else {
         if seek {
@@ -321,7 +380,13 @@ pub fn submit(
         }
         event(0, "transport_unconfirmed", 0, 0);
     }
+    let owned = if accepted && current {
+        c.transport.owner.claim(&mut shared, caller)
+    } else {
+        Ok(())
+    };
     *c.transport.pending.lock().unwrap() = None;
     c.transport.changed.notify_all();
+    owned?;
     Ok(reply)
 }

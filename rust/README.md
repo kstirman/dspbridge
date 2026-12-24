@@ -22,6 +22,30 @@ The target must expose /description.xml with URLBase and the AVTransport, Render
 
 Processing accepts local MinimServer HTTP FLAC under /minimserver/ on the same IPv4 address, port 9790. SOURCE_PORT can override the port. Use stereo 16- or 24-bit sources with valid STREAMINFO lengths and the six rates in profiles.py. Symphonia decodes FLAC blocks in Rust. The external path interleaves them as little-endian float64 for CamillaDSP. The decoder requires consecutive sample timestamps and a known total frame count. Decoding failures can truncate the HTTP response. There is no FFmpeg fallback. CamillaDSP runs at unity gain and emits packed 24-bit samples. Rust frames the WAV to the original sample count. Seek requests reprocess from the start, which can be slow. Unsupported inputs can fail at selection or fetch. DSD and automatic fallback are unsupported.
 
+## Controller switching
+
+See the [player table](../README.md#choosing-a-player) and [managed Studio setup](../CONFIGURATION.md#optional-studio-input). For environment launches set `DSP_ENGINE=embedded`, `CONFIRM_TRANSPORT=1`, the same absolute `TRANSPORT_LOCK` and the same comma-separated `AUDIRVANA_PORT` audio ports on both processes. Unset the port variable on both to restore single-controller operation.
+
+With the guard enabled, a controller is identified by IPv4 address and the first User-Agent product, ignoring version. This coordinates trusted apps. It cannot authenticate a sender or distinguish apps sharing the same identity. The accepted SetAVTransportURI claims control, including a write reconciled by an exact renderer URI after a lost reply. The shared lock holds a random output token. The caller stays in memory. Reads remain available. Protected source addresses are returned only to a matching caller within the existing time limit. Stop retains ownership for resume. A restart requires a fresh selection. The bridge cannot infer intent from a valid unsolicited new track or arbitrate direct renderer writes.
+
+GetProtocolInfo lists FLAC for network controllers, WAV for recognized local Studio and both for other local discovery requests. Renderer event subscriptions still go directly to the renderer and may reflect its own capabilities. The Studio input expects an Audirvana, AudirvanaStudio or Audirvāna product token and an exact HTTP resource on the bridge IPv4 address, at a configured port under `/audirvana/audio_f_<digits>.wav`. It requires a single DIDL item with title, one matching WAV resource and a positive duration close to the frame count. Standalone discovery and incomplete track probes cannot claim playback. A complete probe indistinguishable from a track remains a limitation.
+
+When diagnostics are enabled, fixed `studio_*` events distinguish unrecognized callers, unsupported origins, invalid metadata, WAV failures, duration mismatches and successful header checks. No caller or media address is logged.
+
+The bridge makes a bounded header request before changing selection, then reopens the resource and checks the layout for each playback read. The server must provide a finite Content-Length and accept either a prefix range or a full read. Header checks can delay selection by up to the 1.2 second request timeout. Studio data bypass FLAC prefetch. A later server error, changed payload or truncated body can still interrupt playback.
+
+Supported input is stereo little-endian integer RIFF/WAVE with a final data chunk, at 44.1, 48, 88.2, 96, 176.4 or 192 kHz. FIR and Flat stop at 96 kHz. Integer 16, 24 and 32 bits are accepted, including extensible 16 or 24 valid bits left-aligned in 32. Output is 24-bit except that native Unity can keep 16 bits. Float, RF64, indefinite streams and DSD are unsupported. The decoder rejects the tested alternating DoP markers. Use PCM at the source.
+
+With `FRAME_SIGNAL=1`, Studio links carry `aux-`, `afx-` or `anx-` for Unity, FIR or Flat. The provider remains unknown. The same-host local lookup returns only the canonical service origin and `/audirvana/`. It does not return the track address. See [Frame integration](https://github.com/kstirman/listening-room-frame/blob/main/SIGNAL.md#audirvāna-through-dspbridge).
+
+From the repository root, test with Python 3, FFmpeg and the embedded binary on Linux. Both scripts use temporary synthetic PCM data, loopback listeners and a simulated renderer.
+
+```sh
+make build test-settings
+python3 -B rust/controller_check.py rust/target/release/dspbridge-rust rust
+python3 -B rust/controller_overlap.py rust/target/release/dspbridge-rust rust
+```
+
 ## Build and verify
 
 For the embedded build, follow the [root instructions](../README.md#installation). The following commands exercise the external engine. Use stable Rust for the build. Tests also need Python 3, FFmpeg and a CamillaDSP 2.0.1 executable. Set CAMILLA to its absolute path. From this directory run
@@ -80,7 +104,7 @@ The loopback renderer uses synthetic sample markers, early pulls, replacement an
 
 ## JPLAY, Qobuz and gapless queues
 
-The controller signs into Qobuz and supplies time-limited FLAC links through UPnP. The bridge accepts the delivery hosts listed in src/queue.rs, fetches over HTTPS with certificate verification and does not follow redirects. It retains up to 64 source mappings in memory and sends opaque media links to the renderer. For up to two hours after each submission, SOAP replies to the submitting IPv4 address restore its Qobuz URI so the controller can recognize the current track and queue the next one. Other addresses receive the opaque link. Renderer event notifications go directly to the controller and may still contain opaque links. A peer IP is not authentication. Use a trusted network with a stable, distinct address per controller and no shared proxy, since controller SOAP is cleartext. An expired URL, a new CDN, a local controller relay or a non-FLAC stream may require a fresh selection or a different route. This is separate from Qobuz Connect.
+The controller signs into Qobuz and supplies time-limited FLAC links through UPnP. The bridge accepts the delivery hosts listed in src/queue.rs, fetches over HTTPS with certificate verification and does not follow redirects. It retains up to 64 source mappings in memory and sends opaque media links to the renderer. For up to two hours after each submission, SOAP replies to the submitting IPv4 address (also matching the submitting product when guarded) restore its Qobuz URI so the controller can recognize the current track and queue the next one. Other addresses receive the opaque link. Renderer event notifications go directly to the controller and may still contain opaque links. A peer IP is not authentication. Use a trusted network with a stable, distinct address per controller and no shared proxy, since controller SOAP is cleartext. An expired URL, a new CDN, a local controller relay or a non-FLAC stream may require a fresh selection or a different route. This is separate from Qobuz Connect.
 
 Turn on Gapless separately for each output in JPLAY. Keep full metadata. A SetNextAVTransportURI request starts a bounded 512 KiB range prefetch. When a prior decode finishes before the next same-rate fetch, the FIR worker primes CamillaDSP with the previous 65,536 input frames and discards the corresponding output. A fresh selection resets history. A rate change, a canceled stream or an early overlapping fetch can start with empty history. Actual transitions depend on the player sending the queue and the renderer scheduling it.
 

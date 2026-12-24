@@ -8,7 +8,10 @@ use std::{
 pub(super) fn native_depth() -> bool {
     env::var("UNITY_NATIVE_DEPTH").as_deref() == Ok("1")
         && env::var("PROFILE").unwrap_or_else(|_| "unity".into()) == "unity"
-        && matches!(env::var("DSP_ENGINE").as_deref(), Ok("embedded" | "oneshot"))
+        && matches!(
+            env::var("DSP_ENGINE").as_deref(),
+            Ok("embedded" | "oneshot")
+        )
 }
 
 fn info(b: &[u8; 42]) -> Result<(u32, u32, u32)> {
@@ -25,7 +28,11 @@ fn info(b: &[u8; 42]) -> Result<(u32, u32, u32)> {
             && matches!(rate, 44100 | 48000 | 88200 | 96000 | 176400 | 192000),
         "unsupported PCM"
     );
-    let stride = if native_depth() && (v >> 36) & 31 == 15 { 4 } else { 6 };
+    let stride = if native_depth() && (v >> 36) & 31 == 15 {
+        4
+    } else {
+        6
+    };
     ensure!(
         frames > 0 && frames * stride <= u32::MAX as u64 - 36,
         "unknown or oversized length"
@@ -84,6 +91,56 @@ pub(crate) fn check_profiles() -> Result<()> {
     Ok(())
 }
 pub(crate) mod seek;
+pub(crate) mod wav;
+
+struct Media {
+    body: Box<dyn Read + Send>,
+    layout: Option<wav::Layout>,
+}
+fn open_media(c: &Config, id: &str, source: &str, head: bool) -> Result<(Media, u32, u32, u32)> {
+    if c.transport.relay(c, source).is_some() {
+        let expected = c
+            .map
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.link == id && m.source == source)
+            .and_then(|m| m.wav)
+            .context("missing WAV preflight")?;
+        let body: Box<dyn Read + Send> = if head {
+            Box::new(std::io::empty())
+        } else {
+            let (actual, body) = wav::open(c, source, false)?;
+            ensure!(actual == expected, "changed WAV format");
+            body
+        };
+        Ok((
+            Media {
+                body,
+                layout: Some(expected),
+            },
+            expected.rate,
+            expected.frames,
+            expected.stride(),
+        ))
+    } else {
+        ensure!(c.local_flac(source) || queue::qobuz(source), "origin");
+        let mut input = queue::input(c, id, source, head)?;
+        let mut b = [0; 42];
+        input.read_exact(&mut b)?;
+        let (rate, frames, stride) =
+            info(&b).inspect_err(|_| event(tag(id), "invalid_flac", 0, 0))?;
+        Ok((
+            Media {
+                body: Box::new(Cursor::new(b).chain(input)),
+                layout: None,
+            },
+            rate,
+            frames,
+            stride,
+        ))
+    }
+}
 
 struct Pipe(Child);
 impl Drop for Pipe {
@@ -97,7 +154,11 @@ impl Read for Pipe {
         self.0.stdout.as_mut().unwrap().read(b)
     }
 }
-const BLOCK_FRAMES: usize = if cfg!(feature = "large-blocks") { 16384 } else { 8192 };
+const BLOCK_FRAMES: usize = if cfg!(feature = "large-blocks") {
+    16384
+} else {
+    8192
+};
 const HISTORY: usize = 65536 * 16;
 
 // Symphonia requires Sync even for single-owner, non-seekable media.
@@ -109,7 +170,7 @@ impl<R: Read> Read for Source<R> {
 }
 
 fn decode_planes(
-    input: impl Read + Send + 'static,
+    input: Media,
     rate: u32,
     frames: u32,
     mut emit: impl FnMut(&[i32], &[i32]) -> Result<()>,
@@ -121,7 +182,10 @@ fn decode_planes(
         formats::FormatReader,
         io::{MediaSourceStream, ReadOnlySource},
     };
-    let source = ReadOnlySource::new(Source(Mutex::new(input)));
+    if let Some(layout) = input.layout {
+        return layout.decode(input.body, emit);
+    }
+    let source = ReadOnlySource::new(Source(Mutex::new(input.body)));
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut reader = FlacReader::try_new(stream, &Default::default())?;
     let track = reader.default_track().context("missing FLAC track")?;
@@ -153,7 +217,7 @@ fn normalized(sample: i32) -> f64 {
 
 // Only the external stdin protocol needs interleaved little-endian f64.
 fn decode(
-    input: impl Read + Send + 'static,
+    input: Media,
     rate: u32,
     frames: u32,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
@@ -192,7 +256,7 @@ fn pipeline(
     c: &Config,
     id: &str,
     seek: bool,
-    input: impl Read + Send + 'static,
+    input: Media,
     rate: u32,
     frames: u32,
     stride: u32,
@@ -229,7 +293,7 @@ fn pipeline(
             };
             return embedded::render(
                 embedded::Job {
-                    input: Box::new(input),
+                    input,
                     profile,
                     rate,
                     frames,
@@ -359,7 +423,6 @@ fn watch(id: &str, len: u64, stream: Box<dyn Read + Send>) -> Box<dyn Read + Sen
 }
 
 pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Result<ResponseBox> {
-    ensure!(c.local_flac(source) || queue::qobuz(source), "origin");
     if !head && !range.is_empty() {
         if let Some((x, y, n, stream)) = c.seek.lock().unwrap().take(id, range) {
             return response(
@@ -371,10 +434,7 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
             );
         }
     }
-    let mut input = queue::input(c, id, source, head)?;
-    let mut b = [0u8; 42];
-    input.read_exact(&mut b)?;
-    let (rate, frames, stride) = info(&b).inspect_err(|_| event(tag(id), "invalid_flac", 0, 0))?;
+    let (input, rate, frames, stride) = open_media(c, id, source, head)?;
     event(tag(id), "source_rate", rate as usize, 0);
     if matches!(env::var("PROFILE").as_deref(), Ok("fir" | "flat")) {
         ensure!(rate <= 96000, "comparison rates only");
@@ -390,16 +450,8 @@ pub fn serve(c: &Config, id: &str, source: &str, range: &str, head: bool) -> Res
     let stream: Box<dyn Read + Send> = if head {
         Box::new(std::io::empty())
     } else {
-        let mut bytes = Cursor::new(header(rate, size, stride)).chain(pipeline(
-            c,
-            id,
-            false,
-            Cursor::new(b).chain(input),
-            rate,
-            frames,
-            stride,
-            0,
-        )?);
+        let mut bytes = Cursor::new(header(rate, size, stride))
+            .chain(pipeline(c, id, false, input, rate, frames, stride, 0)?);
         ensure!(
             std::io::copy(&mut bytes.by_ref().take(x), &mut std::io::sink())? == x,
             "short seek"
@@ -515,7 +567,11 @@ fn native_block_validation() {
         0, 51, 222,
     ];
     let mut output = Vec::new();
-    decode(Cursor::new(data), 44100, 256, |chunk| {
+    let media = |bytes: &[u8]| Media {
+        body: Box::new(Cursor::new(bytes.to_vec())),
+        layout: None,
+    };
+    decode(media(&data), 44100, 256, |chunk| {
         output.extend_from_slice(chunk);
         Ok(())
     })
@@ -527,10 +583,7 @@ fn native_block_validation() {
         (56, 44100, 255),
         (56, 44100, 257),
     ] {
-        assert!(decode(Cursor::new(data[..len].to_vec()), rate, n, |_| Ok(())).is_err());
+        assert!(decode(media(&data[..len]), rate, n, |_| Ok(())).is_err());
     }
-    assert!(decode(Cursor::new(data), 44100, 256, |_| anyhow::bail!(
-        "cancelled"
-    ))
-    .is_err());
+    assert!(decode(media(&data), 44100, 256, |_| anyhow::bail!("cancelled")).is_err());
 }

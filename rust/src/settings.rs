@@ -28,6 +28,8 @@ struct Config {
     renderer: SocketAddrV4,
     renderer_udn: String,
     source_port: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    audirvana_ports: Vec<u16>,
     engine: String,
     delivery: String,
     album_prefetch: String,
@@ -160,6 +162,11 @@ impl Config {
                 && matches!(self.album_prefetch.as_str(), "off" | "1" | "adaptive"),
             "bad delivery or album_prefetch"
         );
+        if !self.audirvana_ports.is_empty() {
+            ensure!(self.confirm_transport && self.transport_lock.is_some()
+                && self.audirvana_ports.iter().all(|p| *p>=1024 && ![self.on.port,self.off.port,self.source_port].contains(p)),
+                "Audirvana requires dedicated local ports, confirm_transport and a shared transport_lock");
+        }
         for path in [&self.transport_lock, &self.status_socket]
             .into_iter()
             .flatten()
@@ -220,7 +227,13 @@ impl Config {
         } else {
             (&self.off.name, self.off.port, &self.off.uuid)
         };
-        for k in ["CAMILLA", "BYPASS", "DSP_STATUS_SOCKET", "TRANSPORT_LOCK"] {
+        for k in [
+            "CAMILLA",
+            "BYPASS",
+            "DSP_STATUS_SOCKET",
+            "TRANSPORT_LOCK",
+            "AUDIRVANA_PORT",
+        ] {
             command.env_remove(k);
         }
         for (k, v) in [
@@ -251,6 +264,16 @@ impl Config {
         );
         command.env("RENDERER", self.renderer.to_string());
         command.env("SOURCE_PORT", self.source_port.to_string());
+        if !self.audirvana_ports.is_empty() {
+            command.env(
+                "AUDIRVANA_PORT",
+                self.audirvana_ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
         if let Some(p) = &self.status_socket {
             command.env("DSP_STATUS_SOCKET", p);
         }
