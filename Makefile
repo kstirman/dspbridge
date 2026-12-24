@@ -39,3 +39,7 @@ optimized:
 .PHONY: test-unity
 test-unity: unity-optimized
 	cd rust && $(PYTHON) -B test_unity_delivery.py
+
+.PHONY: test-settings
+test-settings: build
+	DSPBRIDGE_BIN=rust/target/release/dspbridge-rust $(PYTHON) -B rust/test_settings.py

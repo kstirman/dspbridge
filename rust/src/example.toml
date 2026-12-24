@@ -1,0 +1,26 @@
+version = 1
+listen_ip = "192.0.2.10"
+renderer = "192.0.2.11:4005"
+renderer_udn = "uuid:replace-me"
+source_port = 9790
+engine = "embedded"
+delivery = "standard"
+album_prefetch = "adaptive"
+prepare_seek = true
+confirm_transport = true
+diagnostics = false
+frame_signal = false
+
+[off]
+unit = "dspbridge@off.service"
+name = "DSPBridge Filters Off"
+port = 9014
+uuid = "00000000-0000-4000-8000-000000000001"
+native_depth = true
+
+[on]
+unit = "dspbridge@on.service"
+name = "DSPBridge Filters On"
+port = 9015
+uuid = "00000000-0000-4000-8000-000000000002"
+handoff = true

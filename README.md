@@ -22,6 +22,8 @@ In a matched 100-second JPLAY streaming test with stereo FIR, bridge CPU fell fr
 
 ## Installation
 
+**[New installation and FIR management](CONFIGURATION.md)** · Start with a single TOML file, generated identities and optional user services. One embedded executable manages both outputs. Use the steps below for the environment-based workflow.
+
 Use Linux with current stable Rust (at least 1.89 for file locks) and Cargo, Make, Python 3, pkg-config and ALSA development files. Run these commands from the repository root as an unprivileged user.
 
 ```sh

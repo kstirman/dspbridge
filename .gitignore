@@ -5,3 +5,7 @@ __pycache__/
 settings.txt
 dspbridge.service
 .DS_Store
+
+/dspbridge.toml
+/filters/
+/history/

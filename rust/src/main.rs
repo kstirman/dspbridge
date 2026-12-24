@@ -1,3 +1,5 @@
+#[cfg(feature = "embedded")]
+mod settings;
 mod audio;
 mod control;
 mod discovery;
@@ -140,6 +142,14 @@ fn timed_agent(read_secs: u64) -> ureq::Agent {
         .build()
 }
 fn main() -> Result<()> {
+    #[cfg(feature = "embedded")]
+    if env::args_os().nth(1).is_some_and(|a| a != "--check-profiles") {
+        return settings::cli();
+    }
+    serve()
+}
+
+fn serve() -> Result<()> {
     if env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--check-profiles")

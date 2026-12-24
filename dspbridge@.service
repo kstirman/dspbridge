@@ -1,0 +1,14 @@
+[Unit]
+Description=DSPBridge Filters %i
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/dspbridge --config %h/.config/dspbridge/dspbridge.toml run %i
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

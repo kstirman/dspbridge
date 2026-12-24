@@ -1,5 +1,9 @@
 # DSPBridge changes
 
+## 2026-12-24
+
+Add [managed embedded playback](CONFIGURATION.md), versioned stereo FIR imports, offline validation, status and reversible activation in the Rust executable. The environment launch remains available. Bank validation regenerates and compares coefficients at startup in exchange for detecting drift before discovery. No new resident process. Synthetic CLI tests cover import, channel order, malformed input, integrity and rollback. No new audio performance claim.
+
 ## 2026-12-23
 
 Add [optional confirmed transport](rust/README.md#confirmed-transport) and host-only lookup of accepted local FLAC links for displays. Preserve current-track FIR history across preload replacement, serialize mutations and isolate media workers. The lock uses Rust 1.89 or later. This trades additional renderer checks at command boundaries and bounded waits for stronger queue consistency. Defaults remain unchanged.
