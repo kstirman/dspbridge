@@ -1,24 +1,140 @@
 # DSPBridge
 
-DSPBridge is a Rust UPnP renderer for Linux and [macOS (preview)](MACOS.md). Select it in your player to send stereo FLAC through CamillaDSP to your existing network renderer. The bridge preserves the source sample rate and delivers 24-bit PCM in a WAV stream by default. Unity can preserve 16-bit input depth. Your usual direct output stays available.
+**Prepare the audio on your music server before it reaches the Diretta Host.**
 
-**[Choosing a player](#choosing-a-player)** · [Design and measured performance](PERFORMANCE.md) · [Qualification suite](QUALIFICATION.md) · [Rust guide](rust/README.md) · [Original DSPBridge with ConvoProxy](ORIGINAL.md) · [Changes and benchmarks](CHANGELOG.md)
+We built DSPBridge to give the small computer feeding our Diretta Target as little work as possible. We wanted to keep our UPnP player, preserve each recording’s sample rate and run room correction on the server.
 
-| Output | Audio path |
-|---|---|
-| DSPBridge Rust | Local MinimServer or controller-supplied Qobuz FLAC → Symphonia → embedded CamillaDSP → renderer |
-| Original DSPBridge | Michael Glad’s [ConvoProxy](https://convoproxy.net/) and ConvoStreamer → renderer |
-| Direct | Source → renderer |
+DSPBridge adds a network output to your UPnP player. Start with **Filters Off**. The server decodes FLAC and your existing renderer pulls the uncompressed PCM in a WAV stream. With **Filters On**, the same server applies stereo room correction using **CamillaDSP**.
 
-The Rust implementation runs without ConvoProxy. It supports queued tracks, seeking and optional stereo FIR correction. DSD and automatic fallback are unsupported. A controller such as JPLAY handles Qobuz sign-in. See [source and queue limits](rust/README.md#jplay-qobuz-and-gapless-queues).
+[Linux setup](CONFIGURATION.md) · [Mac preview](MACOS.md) · [Player compatibility](#choosing-a-player) · [CamillaDSP](#what-can-i-do-with-camilladsp) · [Playback tests](#how-we-tested-playback)
+
+## Where it fits
+
+In our listening room, a Raspberry Pi Compute Module 5 (CM5) runs the UPnP renderer and Diretta Host. DSPBridge runs on a separate music server alongside MinimServer. JPLAY controls playback. The audio takes this route.
+
+```text
+Music server      MinimServer → DSPBridge
+                                    │
+                              PCM over HTTP
+                                    ↓
+CM5               UPnP renderer + Diretta Host
+                                    │
+                                 Diretta
+                                    ↓
+Audio system      Diretta Target → DAC
+```
+
+Point DSPBridge at the **UPnP renderer on the Host**. In JPLAY, keep MinimServer as the library and select DSPBridge as the output. Both the Host and Target keep their existing software. Systems without Diretta can use a [compatible UPnP AV renderer](rust/README.md#scope) feeding their usual audio output.
+
+## Three ways to play the same album
+
+| Select in your player | What the renderer receives | Where the work happens |
+|---|---|---|
+| **Direct** · your physical renderer | FLAC | The renderer decodes the track. |
+| **DSPBridge Filters Off** · Unity | Native-rate PCM | The server decodes FLAC at unity gain (0 dB), without EQ, convolution or resampling. |
+| **DSPBridge Filters On** · FIR | Corrected native-rate PCM | The server decodes and applies your stereo room correction filters. |
+
+Compare **Direct with Filters Off** to try upstream decoding. Then compare **Filters Off with Filters On** to hear the effect of correction. Use the same recording, match playback levels and start a fresh selection each time. Filters can change the level.
+
+### Why listen with the filters off?
+
+**For one listener in our room, changing the UPnP output made a much bigger difference than changing players.**
+
+In an informal blind comparison across a few tracks, we switched between direct CM5 playback and **DSPBridge Filters Off**. We left the volume setting and the rest of the system unchanged. The listener preferred Filters Off, describing it as clearer, quieter and richer. Neither path used room correction.
+
+The same listener heard little difference when we switched between Audirvāna and JPLAY. A second listener liked both players and preferred JPLAY.
+
+In a separate receiver test, direct FLAC and [native-depth Unity](rust/README.md#preserving-unity-bit-depth) produced matching decoded PCM checksums and frame counts on **all 25 tracks**. That check ended before the Diretta output and DAC. Moving decoding upstream also changes buffering and network activity. The cause of the listening preference remains open.
+
+## What can I do with CamillaDSP?
+
+The Linux setup and Mac app both include CamillaDSP 2.0.1. DSPBridge builds the processing chain for you.
+
+**Filters Off** uses a unity mixer. **Filters On** applies gain for headroom and one 65,536-tap FIR filter per channel. [Import a bank of stereo impulse responses](CONFIGURATION.md#2-import-your-own-fir-bank) and DSPBridge selects the pair that matches each track’s sample rate. You can [switch between filter banks](CONFIGURATION.md#4-change-filters-and-recover) as you refine your room correction.
+
+**Can I add parametric EQ?** The advanced `flat` profile supports biquad EQ on its own. Our [benchmark](rust/bench_profiles.py) uses three bands per channel. The standard Filters On output can’t stack an independent EQ or delay stage with convolution. For a combined correction curve, incorporate the EQ when designing your FIR files.
+
+<details>
+<summary>Which standalone CamillaDSP features apply?</summary>
+
+The [embedded engine](rust/src/audio/embedded.rs) accepts a limited set of processing steps and keeps the original sample rate, stereo output and track length. It has no general YAML import, multichannel crossover output, resampling or live CamillaDSP control server.
+
+Advanced users can try other configurations with a [separate CamillaDSP process](rust/README.md#embedded-camilladsp-and-external-processing). DSPBridge sends it stereo float64 samples and expects packed 24-bit PCM back at the original rate and frame count. Test other filter combinations separately, especially across track boundaries.
+
+</details>
+
+## How we tested playback
+
+We tested track changes, seeks and interrupted downloads on earlier builds. You can run the [software checks](QUALIFICATION.md) without connecting a renderer.
+
+### Can a concert split into tracks match one continuous recording?
+
+Imagine applause that starts on one track and continues into the next. With convolution, the first samples of track two depend on the end of track one. Playback can continue without a pause and still get those samples wrong.
+
+We split a 24-bit/96 kHz recording at two different points and varied when a test renderer requested the next track. We compared the joined output sample by sample with a continuous render. **8 of 16 comparisons matched exactly without FIR handoff. All 16 matched with it.**
+
+[The handoff](PERFORMANCE.md#how-the-current-implementation-protects-playback) carries the last 65,536 input frames into the next queued track at the same rate. An early request can wait up to two seconds and may need a retry. The software test checks sample continuity. Audible transitions also depend on the player and renderer.
+
+### Can you skip ahead without running the renderer dry?
+
+The CM5 ran out of audio data three times in six seeks using a silent 24-bit/96 kHz track. Then we let DSPBridge [prepare the new position](rust/README.md#embedded-audio-blocks-and-prepared-seeks) while the renderer could still play from its existing buffer. **We repeated the six seeks and recorded zero buffer underruns.**
+
+Preparing a seek can hold the command for up to 1.8 seconds. In a separate software test, jumping to the 82-second mark took about 867 ms either way. The time the renderer spent waiting for its first 4 KiB of audio fell from 866 ms to 1 ms. Preparation shifted most of the wait to the command itself.
+
+### What happens if the network slows down?
+
+[Adaptive read-ahead](rust/README.md#adaptive-buffering-and-recovery) targets about two minutes of compressed audio for eligible Qobuz FLAC streams. A stall or retry can raise the target to five minutes, capped at 64 MiB per window. Playback can start as data arrives.
+
+We [simulated interrupted downloads](rust/adaptive_test.py) and servers returning the wrong bytes. Before resuming, DSPBridge checks the range and compares overlapping data. Long outages and expired links can still interrupt playback.
+
+Local MinimServer playback can prefetch the first 512 KiB of the next queued FLAC. Studio supplies WAV and skips FLAC prefetch. The [managed defaults](CONFIGURATION.md#settings-reference) enable adaptive buffering, prepared seeks and FIR handoff. Manual launches have separate settings.
+
+### What changed on the CM5?
+
+**Adding room correction barely moved the renderer CPU reading.** In a short local 24-bit/96 kHz test, the CM5 renderer used 0.565% of one core with Filters Off and 0.571% with Filters On. The music server did the convolution.
+
+<details>
+<summary>See CPU and network results, HTTP write sizes and DSP block sizes</summary>
+
+| Local 24-bit/96 kHz FLAC | Renderer CPU during music | LAN data received | LAN interrupts/sec |
+|---|---:|---:|---:|
+| Direct | 0.857% | 7.22 MB | 363 |
+| Filters Off | 0.565% | 14.45 MB | 653 |
+| Filters On | 0.571% | 14.47 MB | 658 |
+
+Moving FLAC decoding to the server saved 0.292 percentage points of one core during music. Sending uncompressed PCM roughly doubled incoming data and increased network interrupts.
+
+These [historical Linux results](PERFORMANCE.md#a-local-music-comparison) average two passes per route with a short excerpt. Renderer CPU excludes startup, the track change and stopping. The LAN counters cover the full transfer. Some network work falls outside the renderer process.
+
+**Could we change the traffic reaching the Target by batching writes on the server?** In a separate 60-second digital silence test, increasing HTTP writes from 8 to 128 KiB cut the server’s write count from 4,220 to 265. The CM5 still sent about 386 packets per second to the Diretta Target during steady playback in both cases. A server write can span many Ethernet packets. Diretta controls the separate link to the Target.
+
+**Would larger processing blocks help?** We tried 8,192, 16,384 and 32,768 frames per block. Larger blocks saved server CPU time in a 96 kHz loopback test but took longer to deliver the first data and used more memory. The standard build processes 8,192 audio frames at a time. DSPBridge leaves the network adapter and Diretta settings alone.
+
+One saving we kept was [native depth for Unity](rust/README.md#preserving-unity-bit-depth). Keeping a 16-bit recording at 16 bits cuts the PCM payload by a third compared with widening it to 24 bits.
+
+### Why the bridge runs upstream
+
+DSPBridge keeps the renderer independent of the room correction software. The music server runs FLAC decoding and CamillaDSP in one process per output.
+
+In a separate [100-second JPLAY and Qobuz comparison](PERFORMANCE.md#a-live-streaming-comparison) with identical FIR filters, the original ConvoProxy integration used 7.53% of one server core. The embedded Rust bridge used 0.76%. Mean proportional memory fell from 118.85 to 15.43 MiB. Renderer CPU stayed at 0.36% in both runs.
+
+[Qualification suite](QUALIFICATION.md) · [Compare releases](PERFORMANCE.md#comparing-releases) · [Rust guide](rust/README.md) · [Changes](CHANGELOG.md)
+
+</details>
+
+## Getting started
+
+1. Follow the [Linux setup](CONFIGURATION.md) or [macOS preview](MACOS.md) on a trusted private IPv4 /24 network with multicast. UPnP playback and volume controls are unauthenticated. Keep the service off public interfaces.
+2. Start with **Filters Off** and a familiar local FLAC album. In JPLAY, enable Gapless for each output. Check the sample rate, seek and listen through a track change.
+3. For **Filters On**, [import a stereo FIR bank](CONFIGURATION.md#2-import-your-own-fir-bank) for your room. Use one output at a time. You can switch back to the physical renderer at any time.
+
+Filters Off supports six rates from 44.1 to 192 kHz and can preserve 16-bit input depth. Filters On delivers 24-bit PCM at 44.1, 48, 88.2 or 96 kHz. DSD and automatic fallback are unsupported. See [source and queue limits](rust/README.md#jplay-qobuz-and-gapless-queues).
 
 ## Choosing a player
 
-The live results below are for Linux. The Mac preview has synthetic coverage for both players. See [Mac setup and limitations](MACOS.md).
+**JPLAY with MinimServer is the best-tested starting point.** The player results below are for Linux. See [Mac preview limitations](MACOS.md).
 
-**JPLAY with MinimServer is the best-tested starting point.** Choose MinimServer as the library and **DSPBridge Filters Off** or **DSPBridge Filters On** as the output. The foreground example calls its output **DSPBridge Rust**. Selecting the physical renderer directly skips DSPBridge.
-
-A UPnP app can find the output yet still send a stream DSPBridge cannot read. What matters is the address handed to the bridge. By default the Rust bridge accepts a direct FLAC link from MinimServer on the bridge host or a [supported Qobuz delivery host](rust/README.md#jplay-qobuz-and-gapless-queues). An app that serves its own copy changes that address.
+DSPBridge needs a direct stereo FLAC link from MinimServer on the bridge computer or a [supported Qobuz host](rust/README.md#jplay-qobuz-and-gapless-queues). The optional Studio input receives WAV, so the FLAC decoding comparison above does not apply to that route.
 
 | Player | What to expect with the Rust bridge | How to use it |
 |---|---|---|
@@ -38,19 +154,14 @@ A UPnP app can find the output yet still send a stream DSPBridge cannot read. Wh
 
 With the optional [controller guard](rust/README.md#controller-switching), an accepted new current track takes control of the paired outputs. Late Stop, Pause, Play, Seek, volume and next-track commands from the previous controller are refused. A fresh current-track request can take control again, including one sent automatically by the old app. The bridge cannot intercept commands sent straight to the physical renderer. Without the guard, keep only one controller active.
 
-## Why the bridge runs upstream
-
-The original DSPBridge wrapped Michael Glad’s [ConvoProxy](https://convoproxy.net/) and ConvoStreamer. We moved FLAC decoding and CamillaDSP into one Rust process to reduce server work while preserving the existing renderer and its native sample rates.
-
-In a matched 100-second JPLAY streaming test with stereo FIR, bridge CPU fell from 7.53% to 0.76% of one core and mean proportional memory from 118.85 to 15.43 MiB. Renderer CPU stayed at 0.36%. Compared with direct FLAC in a separate local test, sending PCM reduced renderer CPU while increasing network traffic.
-
-[Follow the design decisions, measurements and tradeoffs](PERFORMANCE.md) or [compare two releases](PERFORMANCE.md#comparing-releases). The figures describe specific historical builds and workloads.
-
 ## Installation
 
-**[New installation and FIR management](CONFIGURATION.md)** · Start with a single TOML file, generated identities and optional user services. One embedded executable manages both outputs. Use the steps below for the environment-based workflow.
+Start with the [Linux configuration guide](CONFIGURATION.md) or the [Mac app](MACOS.md). The Linux build needs current stable Rust (at least 1.89), Cargo, Make, Python 3, pkg-config and ALSA development files. Check the [renderer requirements](rust/README.md#scope) first. The renderer must be able to reach the controller for events.
 
-For Apple Silicon and Intel, see [Mac build and setup](MACOS.md). For Linux, use current stable Rust (at least 1.89 for file locks) and Cargo, Make, Python 3, pkg-config and ALSA development files. Run these commands from the repository root as an unprivileged user.
+<details>
+<summary>Alternative Linux setup for a single foreground output</summary>
+
+Run these commands from the repository root as an unprivileged user. Skip `make profiles` if the Unity profiles already exist.
 
 ```sh
 make
@@ -58,13 +169,9 @@ make test
 make profiles
 ```
 
-The default build produces `rust/target/release/dspbridge-rust` with embedded CamillaDSP. Tests exercise both implementations without starting a real renderer. Generate the six unity profiles once in a fresh checkout. Skip `make profiles` if they already exist. It refuses to overwrite files.
+This builds `rust/target/release/dspbridge-rust` with embedded CamillaDSP. The tests use a simulated renderer. Run `make check-profiles` to validate the six Unity profiles. The Makefile installs no services.
 
-Run `make check-profiles` to validate the unity set without contacting a renderer. For generated comparison profiles use `PROFILE=fir make check-profiles` or `PROFILE=flat make check-profiles`. See [album endurance testing](rust/README.md#album-endurance-test) for an optional offline check.
-
-## Run
-
-Use a trusted private IPv4 /24. Transport and volume controls are unauthenticated. Keep the listener off public interfaces. The physical renderer must be able to reach the controller for event delivery. Check the [renderer requirements](rust/README.md#scope) first.
+### Run
 
 Replace each placeholder. Give the bridge a unique, stable UUID and a free port. Copy the physical renderer’s full UDN from its device description.
 
@@ -77,22 +184,22 @@ export BRIDGE_NAME='DSPBridge Rust'
 PROFILE=unity make run
 ```
 
-Select **DSPBridge Rust** in one controller. Start at low volume with a familiar local track. Check the renderer’s sample rate, seek in both directions and queue two adjacent tracks. In JPLAY enable Gapless separately for each output. Test streamed music separately.
+Select **DSPBridge Rust** and start at low volume. Keep the full profile set available. `make run` validates every rate before discovery. When launching the binary directly for this workflow set `DSP_ENGINE=embedded`. Without it the binary expects an external CamillaDSP executable. See [engine options and licensing](rust/README.md#embedded-camilladsp-and-external-processing).
 
-`make run` uses the embedded engine in the foreground. For processed playback it loads and validates every rate in the selected profile before discovery. A missing or incompatible file stops startup. Keep the full profile set available. For a direct binary launch from the profile directory set `DSP_ENGINE=embedded`. With that variable unset the binary expects an external CamillaDSP executable. See [engine options and licensing](rust/README.md#embedded-camilladsp-and-external-processing).
+The advanced `BYPASS=1` [option](rust/README.md#run-the-renderer) forwards the original URI, leaving FLAC decoding on the physical renderer. Use Unity for the Filters Off comparison.
 
-See [confirmed transport](rust/README.md#confirmed-transport) for optional queue replacement protection, shared renderer locking and local display integration.
+See [confirmed transport](rust/README.md#confirmed-transport) for queue replacement protection, shared renderer locking and optional display integration.
+
+</details>
 
 ## Comparison and rollback
 
-1. Keep the [original service](ORIGINAL.md#installation), settings and filters intact. Give each bridge its own name, UUID and ports. Run only one playback route at a time.
-2. Compare the same track at matched levels, sample rates and processing settings. The original service starts in bypass. For a processing comparison verify the active filter and trim on both paths. See [matched profiles](rust/README.md#matched-comparisons).
-3. To roll back, stop playback, exit the foreground Rust process with Ctrl-C and select the original output or the physical renderer. Start a fresh queue. If the original service needs repair, follow [recovery and removal](ORIGINAL.md#recovery-and-removal).
+Keep the [original ConvoProxy service](ORIGINAL.md#installation), settings and filters intact if you use them. Give each bridge its own name, UUID and ports. The original service starts in bypass. For a processing comparison, check the active filters and trim on both paths. See [matched profiles](rust/README.md#matched-comparisons) and [album endurance testing](rust/README.md#album-endurance-test).
 
-The Makefile installs no services and changes no startup settings. Existing ConvoProxy users can continue with the [original guide](ORIGINAL.md) and `make test-original`.
+To leave the foreground trial, stop playback, exit with Ctrl-C and select your previous output. Start a fresh queue. See [recovery and removal](ORIGINAL.md#recovery-and-removal) and `make test-original` for the original integration.
 
 ## Credits
 
-Michael Glad created [ConvoProxy](https://convoproxy.net/) and ConvoStreamer. DSPBridge’s Rust implementation adapts his work on current and next track addresses and UPnP metadata. See the [ConvoProxy license notice](rust/LICENSE-ConvoProxy).
+Michael Glad created [ConvoProxy](https://convoproxy.net/) and ConvoStreamer. DSPBridge’s Rust implementation adapts his work on current and next track addresses and UPnP metadata. It runs independently of ConvoProxy. See the [ConvoProxy license notice](rust/LICENSE-ConvoProxy).
 
 DSPBridge uses Symphonia for FLAC decoding and [CamillaDSP](https://github.com/HEnquist/camilladsp) for audio processing. See the [DSPBridge license](LICENSE).
