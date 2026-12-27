@@ -6,7 +6,9 @@ We built DSPBridge to give the small computer feeding our Diretta Target as litt
 
 DSPBridge adds a network output to your UPnP player. Start with **Filters Off**. The server decodes FLAC and your existing renderer pulls the uncompressed PCM in a WAV stream. With **Filters On**, the same server applies stereo room correction using **CamillaDSP**.
 
-[Linux setup](CONFIGURATION.md) · [Mac preview](MACOS.md) · [Player compatibility](#choosing-a-player) · [CamillaDSP](#what-can-i-do-with-camilladsp) · [Playback tests](#how-we-tested-playback)
+[Linux setup](CONFIGURATION.md) · [Mac preview](MACOS.md) · [DSPBridge Manager](https://github.com/kstirman/dspbridge-manager) · [Player compatibility](#choosing-a-player) · [CamillaDSP](#what-can-i-do-with-camilladsp) · [Playback tests](#how-we-tested-playback)
+
+**Managing a Linux server from a Mac?** [DSPBridge Manager](https://github.com/kstirman/dspbridge-manager) is a separate macOS preview for inspecting both outputs and preparing room correction presets. Try its offline Studio simulator or use existing SSH access with a supported installation. Import stores an inactive preset. Apply restarts Filters On only.
 
 ## Where it fits
 
